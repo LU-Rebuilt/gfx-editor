@@ -134,7 +134,7 @@ static void test_window() {
     visit(w);
     CHECK(!w.document().is_modified());
 
-    auto* edit = w.findChild<QPlainTextEdit*>();
+    auto* edit = w.findChild<QPlainTextEdit*>("text");
     edit->moveCursor(QTextCursor::End);
     edit->insertPlainText("!");
     QFocusEvent out(QEvent::FocusOut);
@@ -258,6 +258,26 @@ static void test_stretched_and_shadow() {
     CHECK(i.pixelColor(65, 25) == QColor(255, 255, 255));
 }
 
+static void test_code() {
+    GfxFile f = make_movie();
+    f.tags = {{12, {7, 0}}, {1, {}}, {12, {0x96, 4, 0, 0, 'h', 'i', 0, 0x26, 0}}, {1, {}}, {0, {}}};
+    QTemporaryDir dir;
+    write(dir.filePath("c.gfx"), bytes(gfx_write(f)));
+    Document d;
+    d.open(dir.filePath("c.gfx"));
+    CodeView view(d);
+    view.show();
+    CHECK(view.titles() == (QStringList{"Movie, frame 1", "Movie, frame 2"}));
+    CHECK(view.shown() == "stop();\n");
+    view.show_script(1);
+    CHECK(view.shown() == "trace(\"hi\");\n");
+    view.find("STOP");
+    CHECK(view.titles() == QStringList{"Movie, frame 1"});
+    CHECK(view.shown() == "stop();\n");
+    view.find("nowhere");
+    CHECK(view.titles().isEmpty() && view.shown().isEmpty());
+}
+
 static void test_client(const QString& folder) {
     int movies = 0, texts = 0, pictures = 0, missing = 0;
     MainWindow w;
@@ -299,7 +319,7 @@ int main(int argc, char** argv) {
     app.setOrganizationName("LU-Rebuilt");
     app.setApplicationName("GfxEditorTests");
     if (argc > 3 && QByteArray(argv[1]) == "--draw") return draw(argc, argv);
-    if (argc > 3 && QByteArray(argv[1]) == "--window") {  // a picture of the window with a movie: --window OUT MOVIE
+    if (argc > 3 && QByteArray(argv[1]) == "--window") {  // a picture of the window with a movie: --window OUT MOVIE [TAB [FIND]]
         MainWindow w;
         w.resize(1300, 800);
         w.open_path(argv[3]);
@@ -307,6 +327,8 @@ int main(int argc, char** argv) {
         auto* tree = w.findChildren<QTreeWidget*>().front();
         for (auto* t : w.findChildren<QTreeWidget*>()) if (t->headerItem()->text(0) == "Layer") tree = t;
         if (auto* top = tree->topLevelItem(0)) { top->setExpanded(true); tree->setCurrentItem(top->childCount() ? top->child(0) : top); }
+        if (argc > 4) w.findChild<QTabWidget*>()->setCurrentIndex(QByteArray(argv[4]).toInt());  // and a tab
+        if (argc > 5) w.findChild<CodeView*>()->find(argv[5]);
         QApplication::processEvents();
         return w.grab().save(argv[2]) ? 0 : 1;
     }
@@ -314,6 +336,7 @@ int main(int argc, char** argv) {
     test_window();
     test_drawing();
     test_stretched_and_shadow();
+    test_code();
     if (argc > 1) test_client(argv[1]);
     std::printf(failures ? "%d failed\n" : "all passed\n", failures);
     return failures != 0;

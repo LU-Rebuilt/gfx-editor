@@ -353,6 +353,7 @@ void MainWindow::build_texts() {
     auto* edit = new TextEdit;
     edit->done = [this] { commit_text(); };
     text_ = edit;
+    text_->setObjectName("text");
     text_->setTabChangesFocus(true);
     preview_ = new QTextBrowser;
     phrases_ = table({"Phrase in locale.xml", "Text"}, 1);
@@ -486,6 +487,8 @@ void MainWindow::build_scripts() {
     layout->addWidget(script_filter_);
     layout->addWidget(scripts_);
     tabs_->addTab(page, "Script strings");
+    code_ = new CodeView(doc_);
+    tabs_->addTab(code_, "Code");
 }
 
 void MainWindow::build_names() {
@@ -648,6 +651,7 @@ void MainWindow::fill_scripts() {
 }
 
 void MainWindow::refresh() {
+    code_->changed();
     filling_ = true;
     const GfxContent& c = doc_.content();
     const std::string language = language_->currentText().toStdString();

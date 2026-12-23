@@ -21,6 +21,7 @@ add_executable(gfx_editor
     src/main_window.cpp src/main_window.h
     src/document.cpp src/document.h
     src/movie_view.cpp src/movie_view.h
+    src/code_view.cpp src/code_view.h
 )
 target_link_libraries(gfx_editor PRIVATE lu_assets Qt6::Widgets)
 target_include_directories(gfx_editor PRIVATE src)
@@ -33,6 +34,7 @@ if(PROJECT_IS_TOP_LEVEL)
         src/main_window.cpp src/main_window.h
         src/document.cpp src/document.h
     src/movie_view.cpp src/movie_view.h
+    src/code_view.cpp src/code_view.h
     )
     target_link_libraries(gfx_editor_tests PRIVATE lu_assets Qt6::Widgets)
     target_include_directories(gfx_editor_tests PRIVATE src)

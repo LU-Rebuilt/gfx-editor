@@ -17,6 +17,8 @@ them and changes the texts, pictures and names in them.
 - **Pictures** — The movies hold no pictures, only the names of `.dds` files beside them. Look at them,
   save them as PNG, replace them, or use another file
 - **Script strings** — The strings of the ActionScript code. They include names of variables and functions
+- **Code** — All scripts as ActionScript, made from the compiled code: what each frame, class and placed thing
+  does. Search through all of them, or save them as text. Only to read. It can also show the single actions
 - **Names** — What other movies and scripts can refer to, and the frame labels
 
 Open a movie, or a folder such as the client's `res/ui` to list all of them.

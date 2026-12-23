@@ -1,5 +1,6 @@
 #pragma once
 
+#include "code_view.h"
 #include "document.h"
 #include "movie_view.h"
 
@@ -89,6 +90,7 @@ private:
 
     QLineEdit* script_filter_;
     QTableWidget* scripts_;
+    CodeView* code_;
 
     QTreeWidget* names_;
 };
