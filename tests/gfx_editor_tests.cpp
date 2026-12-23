@@ -8,6 +8,7 @@
 
 #include <QApplication>
 #include <QDirIterator>
+#include <QDir>
 #include <QFile>
 #include <QSettings>
 #include <QTemporaryDir>
@@ -106,7 +107,9 @@ static void test_document() {
     d.replace_image("Pic_I1.dds", picture);
     CHECK(d.image("Pic_I1.dds").pixelColor(9, 5) == QColor(10, 20, 30, 40));
     CHECK(QFile::exists(dir.filePath("res/ui/pic_i1.before-edits.dds")));
-    CHECK(!QFile::exists(dir.filePath("res/ui/Pic_I1.dds")));
+    // Still under its old name. By the folder's list: to Windows and macOS both names are the same file.
+    const QStringList files = QDir(dir.filePath("res/ui")).entryList(QDir::Files);
+    CHECK(files.contains("pic_i1.dds") && !files.contains("Pic_I1.dds"));
 
     try { d.open(locale); CHECK(false); } catch (const std::exception&) {}
     CHECK(d.path() == movie);
