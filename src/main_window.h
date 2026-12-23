@@ -49,6 +49,8 @@ private:
     void refresh();           // after a change
     void fill_scripts();
     void show_frames();
+    void fill_layers();        // what is on the screen, if that changed
+    void hide_layers(const std::function<bool(const LayerPath&)>& hide);
     void show_text();
     void show_image();
     void commit_text();
@@ -70,6 +72,8 @@ private:
     QSlider* frames_;
     QPushButton* play_;
     QLabel *frame_, *view_note_;
+    QTreeWidget* layers_;
+    QString layers_shown_;  // the list as text, to see whether it changed
 
     QTableWidget* texts_;
     QPlainTextEdit* text_;

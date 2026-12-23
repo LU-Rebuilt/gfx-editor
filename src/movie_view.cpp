@@ -5,6 +5,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QMouseEvent>
 #include <QPaintEvent>
 #include <QRegularExpression>
 #include <QTextBlock>
@@ -106,6 +107,64 @@ QPainter::CompositionMode blend_mode(uint8_t blend) {
     }
 }
 
+// The alpha of a picture blurred by a box, `passes` times; a box can end within a pixel.
+void blur(std::vector<float>& a, int w, int h, double width, double height, int passes) {
+    auto run = [&](int n, int count, int step, int line, double box) {
+        const double reach = (std::max(1.0, box) - 1) / 2;
+        if (reach <= 0) return;
+        const int whole = static_cast<int>(reach);
+        const float part = static_cast<float>(reach - whole), size = static_cast<float>(2 * reach + 1);
+        std::vector<float> from(static_cast<size_t>(n));
+        for (int l = 0; l < count; ++l) {
+            float* at = a.data() + static_cast<ptrdiff_t>(l) * line;
+            for (int i = 0; i < n; ++i) from[static_cast<size_t>(i)] = at[static_cast<ptrdiff_t>(i) * step];
+            auto get = [&](int i) { return i < 0 || i >= n ? 0.0f : from[static_cast<size_t>(i)]; };
+            double sum = 0;
+            for (int i = -whole; i <= whole; ++i) sum += get(i);
+            for (int i = 0; i < n; ++i) {
+                at[static_cast<ptrdiff_t>(i) * step] = (static_cast<float>(sum) + part * (get(i - whole - 1) + get(i + whole + 1))) / size;
+                sum += get(i + whole + 1) - get(i - whole);
+            }
+        }
+    };
+    for (int i = 0; i < std::max(1, passes); ++i) {
+        run(w, h, 1, w, width);
+        run(h, w, w, 1, height);
+    }
+}
+
+// A picture with its shadows and glows, all of one size. `scale`: pixels per unit of the stage.
+QImage filtered(const QImage& image, const std::vector<GfxFilter>& filters, double scale) {
+    const int w = image.width(), h = image.height();
+    QImage out = image;
+    for (const GfxFilter& f : filters) {
+        if (f.kind != GfxFilter::Kind::Shadow && f.kind != GfxFilter::Kind::Glow) continue;
+        if (f.inner || f.knockout) continue;  // none in 1.10.64
+        std::vector<float> alpha(static_cast<size_t>(w) * static_cast<size_t>(h));
+        for (int y = 0; y < h; ++y) {
+            const auto* p = reinterpret_cast<const QRgb*>(out.constScanLine(y));
+            for (int x = 0; x < w; ++x) alpha[static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)] = static_cast<float>(qAlpha(p[x]));
+        }
+        blur(alpha, w, h, f.blur_x * scale, f.blur_y * scale, f.passes);
+        QImage under(image.size(), QImage::Format_ARGB32_Premultiplied);
+        for (int y = 0; y < h; ++y) {
+            auto* p = reinterpret_cast<QRgb*>(under.scanLine(y));
+            for (int x = 0; x < w; ++x) {
+                const double a = std::clamp(alpha[static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)] * f.strength * f.color[3] / 255.0, 0.0, 255.0);
+                p[x] = qPremultiply(qRgba(f.color[0], f.color[1], f.color[2], static_cast<int>(std::lround(a))));
+            }
+        }
+        QImage both(image.size(), QImage::Format_ARGB32_Premultiplied);
+        both.fill(Qt::transparent);
+        QPainter p(&both);
+        p.drawImage(QPointF(std::cos(f.angle), std::sin(f.angle)) * (f.kind == GfxFilter::Kind::Shadow ? f.distance * scale : 0), under);
+        if (f.with_object) p.drawImage(0, 0, out);
+        p.end();
+        out = both;
+    }
+    return out;
+}
+
 } // namespace
 
 // ---- movies -------------------------------------------------------------------
@@ -173,6 +232,7 @@ const std::vector<std::map<uint16_t, GfxPlacement>>& Movie::frames(const GfxTime
                 if (p.ratio) o.ratio = p.ratio;
                 if (p.clip) o.clip = p.clip;
                 if (p.blend) o.blend = p.blend;
+                if (p.filters) o.filters = p.filters;
                 if (!p.name.empty()) o.name = p.name;
             }
         }
@@ -341,43 +401,178 @@ namespace {
 
 class Artist {
 public:
-    Artist(QPainter& painter, Library& l) : p(painter), library(l) {}
+    Artist(QPainter& painter, Library& l, double view_scale, const std::set<LayerPath>& hide)
+        : painter_(&painter), library(l), scale(view_scale), hidden(hide) {}
 
     void draw(const Instance& i, const QTransform& outer, const GfxColorTransform& outer_color) {
         if (!i.character) return;
         const QTransform m = i.placement.matrix ? transform(*i.placement.matrix) * outer : outer;
         const GfxColorTransform c = combined(i.placement.color, outer_color);
         if (c.multiply[3] <= 0 && c.add[3] <= 0) return;
-        const auto mode = blend_mode(i.placement.blend);
-        const auto before = p.compositionMode();
-        if (mode != QPainter::CompositionMode_SourceOver) p.setCompositionMode(mode);
-        if (const auto* s = std::get_if<GfxShape>(&i.character->what)) shape(*i.movie, *s, i.placement.ratio.value_or(0), m, c);
-        else if (const auto* t = std::get_if<GfxStaticText>(&i.character->what)) static_text(*i.movie, *t, m, c);
-        else if (const auto* e = std::get_if<GfxEditText>(&i.character->what)) edit_text(*i.movie, *e, m, c);
-        else children(i, m, c);
-        p.setCompositionMode(before);
+        if (i.placement.filters && !i.placement.filters->empty()) return with_filters(i, m, c);
+        draw_plain(i, m, c);
     }
 
+    // Everything in a timeline, or all of a button
     void children(const Instance& i, const QTransform& m, const GfxColorTransform& c) {
         std::vector<int> clips;  // up to which depth each clip reaches
         for (const auto& [depth, child] : i.children) {
             while (!clips.empty() && depth > clips.back()) {
-                p.restore();
+                p().restore();
                 clips.pop_back();
             }
-            if (child.placement.clip) {
-                p.save();
-                p.setTransform({});
-                p.setClipPath(outline(child, m), Qt::IntersectClip);
+            path_.push_back(depth);
+            if (hidden.count(path_)) {
+            } else if (child.placement.clip) {
+                p().save();
+                p().setTransform({});
+                p().setClipPath(outline(child, m), Qt::IntersectClip);
                 clips.push_back(*child.placement.clip);
             } else {
                 draw(child, m, c);
             }
+            path_.pop_back();
         }
-        for (; !clips.empty(); clips.pop_back()) p.restore();
+        for (; !clips.empty(); clips.pop_back()) p().restore();
+    }
+
+    // What is under a point of the picture: the topmost thing in the topmost, by its depths
+    std::optional<LayerPath> find(const Instance& i, const QTransform& m, QPointF at) {
+        std::optional<LayerPath> best;
+        std::vector<std::pair<int, bool>> clips;
+        for (const auto& [depth, child] : i.children) {
+            while (!clips.empty() && depth > clips.back().first) clips.pop_back();
+            path_.push_back(depth);
+            if (hidden.count(path_)) {
+            } else if (child.placement.clip) {
+                clips.emplace_back(*child.placement.clip, outline(child, m).contains(at));
+            } else if (child.character && std::all_of(clips.begin(), clips.end(), [](const auto& c) { return c.second; })) {
+                if (child.timeline || std::holds_alternative<GfxButton>(child.character->what)) {
+                    const QTransform inside = child.placement.matrix ? transform(*child.placement.matrix) * m : m;
+                    if (auto deeper = find(child, inside, at)) best = std::move(deeper);
+                } else if (outline(child, m).contains(at)) {
+                    best = path_;
+                }
+            }
+            path_.pop_back();
+        }
+        return best;
+    }
+
+    // The box around a thing in the coordinates of what it is placed in
+    static QRectF bounds(const Instance& i, const QTransform& outer) {
+        if (!i.character) return {};
+        const QTransform m = i.placement.matrix ? transform(*i.placement.matrix) * outer : outer;
+        if (const auto* s = std::get_if<GfxShape>(&i.character->what)) return m.mapRect(rect_of(s->bounds));
+        if (const auto* t = std::get_if<GfxStaticText>(&i.character->what)) return (transform(t->matrix) * m).mapRect(rect_of(t->bounds));
+        if (const auto* t = std::get_if<GfxEditText>(&i.character->what)) return m.mapRect(text_box(*t));
+        return inside(i, m);
     }
 
 private:
+    QPainter& p() { return *painter_; }
+
+    static QRectF inside(const Instance& i, const QTransform& m) {
+        QRectF all;
+        for (const auto& [depth, child] : i.children)
+            if (!child.placement.clip) all |= bounds(child, m);
+        return all;
+    }
+
+    static QRectF text_box(const GfxEditText& t) {
+        return {QPointF(t.bounds.x_min / 20.0, t.bounds.y_min / 20.0), QPointF(t.bounds.x_max / 20.0, t.bounds.y_max / 20.0)};
+    }
+
+    // On a layer of its own, which then goes down with its shadow. Its color is changed after
+    // that, as the game does it.
+    void with_filters(const Instance& i, const QTransform& m, const GfxColorTransform& c) {
+        QPainter& page = p();
+        QImage layer(page.device()->width(), page.device()->height(), QImage::Format_ARGB32_Premultiplied);
+        layer.fill(Qt::transparent);
+        {
+            QPainter own(&layer);
+            own.setRenderHints(page.renderHints());
+            painter_ = &own;
+            draw_plain(i, m, {}, false);
+            painter_ = &page;
+        }
+        const QImage done = tinted(filtered(layer, *i.placement.filters, scale), c);
+        page.save();
+        page.resetTransform();
+        page.setCompositionMode(blend_mode(i.placement.blend));
+        page.drawImage(0, 0, done);
+        page.restore();
+    }
+
+    // The nine parts of a sprite with a scaling grid (GFxScale9GridInfo::Compute 0x006a58e0): the
+    // corners keep the size they have without the sprite's own scale, the rest is stretched.
+    struct Nine {
+        struct Part { double from, to, scale, move; };
+        QTransform sprite;
+        std::array<Part, 3> x, y;
+    };
+    static std::optional<Nine> nine_parts(const Instance& i, const QTransform& m) {
+        const QRectF b = inside(i, {}), g = rect_of(*i.character->scale9);
+        if (b.isEmpty() || g.width() <= 0 || g.height() <= 0 || !m.isInvertible()) return {};
+        const GfxMatrix own = i.placement.matrix.value_or(GfxMatrix{});
+        auto axis = [](double b1, double b2, double g1, double g2, double stretch) {
+            b1 = std::min(b1, g1 - 0.005);
+            b2 = std::max(b2, g2 + 0.005);
+            const double size = (b2 - b1) * std::max(stretch, 0.001);
+            double first = (g1 - b1) / size, last = (b2 - g2) / size;
+            if (const double sum = first + last + 0.05; first + last > 1) {
+                first /= sum;
+                last /= sum;
+            }
+            const double o1 = b1 + (b2 - b1) * first, o2 = b2 - (b2 - b1) * last;
+            const double s1 = (o1 - b1) / (g1 - b1), s2 = (o2 - o1) / (g2 - g1), s3 = (b2 - o2) / (b2 - g2);
+            return std::array<Nine::Part, 3>{{{-1e5, g1, s1, b1 - b1 * s1}, {g1, g2, s2, o1 - g1 * s2}, {g2, 1e5, s3, b2 - b2 * s3}}};
+        };
+        return Nine{m, axis(b.left(), b.right(), g.left(), g.right(), std::hypot(own.a, own.b)),
+                    axis(b.top(), b.bottom(), g.top(), g.bottom(), std::hypot(own.c, own.d))};
+    }
+
+    void shape_in_nine(Movie& movie, const GfxShape& s, double ratio, const QTransform& m, const GfxColorTransform& c) {
+        const Nine nine = *nine_;
+        const QTransform in_sprite = m * nine.sprite.inverted();
+        if (std::abs(in_sprite.m12()) > 1e-4 || std::abs(in_sprite.m21()) > 1e-4) return shape(movie, s, ratio, m, c);  // turned: left whole
+        for (const auto& y : nine.y)
+            for (const auto& x : nine.x) {
+                const QTransform to = QTransform(x.scale, 0, 0, y.scale, x.move, y.move) * nine.sprite;
+                p().save();
+                const QRectF part(QPointF(x.from, y.from), QPointF(x.to, y.to));
+                if (to.type() <= QTransform::TxScale) {  // on whole pixels, or a faint line shows at the cuts
+                    const QRectF on_page = to.mapRect(part);
+                    p().resetTransform();
+                    p().setClipRect(QRect(QPoint(qRound(on_page.left()), qRound(on_page.top())),
+                                          QPoint(qRound(on_page.right()) - 1, qRound(on_page.bottom()) - 1)), Qt::IntersectClip);
+                } else {
+                    p().setTransform(to);
+                    p().setClipRect(part, Qt::IntersectClip);
+                }
+                shape(movie, s, ratio, in_sprite * to, c);
+                p().restore();
+            }
+    }
+
+    void draw_plain(const Instance& i, const QTransform& m, const GfxColorTransform& c, bool blend = true) {
+        const auto mode = blend ? blend_mode(i.placement.blend) : QPainter::CompositionMode_SourceOver;
+        const auto before = p().compositionMode();
+        if (mode != QPainter::CompositionMode_SourceOver) p().setCompositionMode(mode);
+        if (const auto* s = std::get_if<GfxShape>(&i.character->what))
+            nine_ ? shape_in_nine(*i.movie, *s, i.placement.ratio.value_or(0), m, c) : shape(*i.movie, *s, i.placement.ratio.value_or(0), m, c);
+        else if (const auto* t = std::get_if<GfxStaticText>(&i.character->what)) static_text(*i.movie, *t, m, c);
+        else if (const auto* e = std::get_if<GfxEditText>(&i.character->what)) edit_text(*i.movie, *e, m, c);
+        else {
+            const auto outside = nine_;
+            if (i.character->scale9)
+                if (auto own = nine_parts(i, m)) nine_ = own;
+            children(i, m, c);
+            nine_ = outside;
+        }
+        p().setCompositionMode(before);
+    }
+
     // A clip's shape on the page
     QPainterPath outline(const Instance& i, const QTransform& outer) {
         QPainterPath out;
@@ -387,10 +582,13 @@ private:
             for (const GfxLayer& l : s->layers)
                 if (l.fill >= 0) out.addPath(m.map(layer_path(*i.movie, *s, l, i.placement.ratio.value_or(0))));
         } else if (const auto* t = std::get_if<GfxEditText>(&i.character->what)) {
-            const auto& b = t->bounds;
             QPainterPath box;
-            box.addRect(QRectF(QPointF(b.x_min / 20.0, b.y_min / 20.0), QPointF(b.x_max / 20.0, b.y_max / 20.0)));
+            box.addRect(text_box(*t));
             out = m.map(box);
+        } else if (const auto* fixed = std::get_if<GfxStaticText>(&i.character->what)) {
+            QPainterPath box;
+            box.addRect(rect_of(fixed->bounds));
+            out = (transform(fixed->matrix) * m).map(box);
         } else {
             for (const auto& [depth, child] : i.children) out.addPath(outline(child, m));
         }
@@ -402,7 +600,7 @@ private:
     }
 
     void shape(Movie& movie, const GfxShape& s, double ratio, const QTransform& m, const GfxColorTransform& c) {
-        p.setTransform(m);
+        p().setTransform(m);
         for (const GfxLayer& l : s.layers) {
             const QPainterPath path = layer_path(movie, s, l, ratio);
             if (l.fill >= 0 && l.fill < static_cast<int>(s.fills.size())) {
@@ -421,34 +619,34 @@ private:
                 pen.setCapStyle(line.cap == GfxLine::Cap::Butt ? Qt::FlatCap : line.cap == GfxLine::Cap::Square ? Qt::SquareCap : Qt::RoundCap);
                 pen.setJoinStyle(line.join == GfxLine::Join::Bevel ? Qt::BevelJoin : line.join == GfxLine::Join::Miter ? Qt::SvgMiterJoin : Qt::RoundJoin);
                 pen.setMiterLimit(line.miter);
-                p.strokePath(path, pen);
+                p().strokePath(path, pen);
             }
         }
     }
 
     void fill(Movie& movie, const GfxFill& f, const QPainterPath& path, const GfxColorTransform& c) {
-        if (f.kind == GfxFill::Kind::Solid) return p.fillPath(path, color(f.color, c));
+        if (f.kind == GfxFill::Kind::Solid) return p().fillPath(path, color(f.color, c));
         const QTransform own = transform(f.matrix);
         if (!own.isInvertible()) return;
         if (f.kind == GfxFill::Kind::Bitmap) {
             const auto picture = movie.picture(f.bitmap);
             const auto found = movie.character(f.bitmap);
             const auto* b = found.character ? std::get_if<GfxBitmap>(&found.character->what) : nullptr;
-            if (!picture || picture->isNull() || !b) return p.fillPath(path, QColor(255, 0, 255, 70));  // a picture that is not there
+            if (!picture || picture->isNull() || !b) return p().fillPath(path, QColor(255, 0, 255, 70));  // a picture that is not there
             // The file is stretched to the size the movie gives.
             const QTransform stretch = QTransform::fromScale(b->width > 0 ? b->width / picture->width() : 1, b->height > 0 ? b->height / picture->height() : 1);
             const QImage image = tinted(*picture, c);
-            p.setRenderHint(QPainter::SmoothPixmapTransform, f.smooth);
+            p().setRenderHint(QPainter::SmoothPixmapTransform, f.smooth);
             if (f.repeat) {
                 QBrush brush(image);
                 brush.setTransform(stretch * own);
-                p.fillPath(path, brush);
+                p().fillPath(path, brush);
             } else {
-                p.save();
-                p.setClipPath(path, Qt::IntersectClip);
-                p.setTransform(stretch * own, true);
-                p.drawImage(QPointF(0, 0), image);
-                p.restore();
+                p().save();
+                p().setClipPath(path, Qt::IntersectClip);
+                p().setTransform(stretch * own, true);
+                p().drawImage(QPointF(0, 0), image);
+                p().restore();
             }
             return;
         }
@@ -461,12 +659,12 @@ private:
         g.setSpread(f.spread == GfxFill::Spread::Reflect ? QGradient::ReflectSpread : f.spread == GfxFill::Spread::Repeat ? QGradient::RepeatSpread : QGradient::PadSpread);
         QBrush brush(g);
         brush.setTransform(own);
-        p.fillPath(path, brush);
+        p().fillPath(path, brush);
     }
 
     void glyph(const GfxFont& font, int index, double x, double y, double size, const QTransform& m, const QColor& c) {
-        p.setTransform(QTransform(size, 0, 0, size, x, y) * m);
-        p.fillPath(library.glyph_path(font, index), c);
+        p().setTransform(QTransform(size, 0, 0, size, x, y) * m);
+        p().fillPath(library.glyph_path(font, index), c);
     }
 
     void static_text(Movie& movie, const GfxStaticText& t, const QTransform& outer, const GfxColorTransform& c) {
@@ -488,17 +686,17 @@ private:
 
     // Laid out here: the game's own line breaks and spacing can differ a little.
     void edit_text(Movie& movie, const GfxEditText& t, const QTransform& m, const GfxColorTransform& c) {
-        const QRectF box(QPointF(t.bounds.x_min / 20.0, t.bounds.y_min / 20.0), QPointF(t.bounds.x_max / 20.0, t.bounds.y_max / 20.0));
-        p.save();
-        p.setTransform(m);
+        const QRectF box = text_box(t);
+        p().save();
+        p().setTransform(m);
         if (t.flags & GfxEditText::Border) {
-            p.setPen(QPen(color({0, 0, 0, 255}, c), 0));
-            p.setBrush(color({255, 255, 255, 255}, c));
-            p.drawRect(box);
+            p().setPen(QPen(color({0, 0, 0, 255}, c), 0));
+            p().setBrush(color({255, 255, 255, 255}, c));
+            p().drawRect(box);
         }
         const std::string source = library.document ? library.document->resolved(t.text.value_or(""), library.language) : t.text.value_or("");
-        if (source.empty()) return p.restore();
-        p.setClipRect(box, Qt::IntersectClip);
+        if (source.empty()) return p().restore();
+        p().setClipRect(box, Qt::IntersectClip);
 
         const auto base = library.font(movie, t.font.value_or(0));
         const GfxColor own_color = t.color.value_or(GfxColor{0, 0, 0, 255});
@@ -557,19 +755,19 @@ private:
                     if (l.font && l.glyph >= 0) {
                         glyph(*l.font, l.glyph, x, y + ascent, l.size, m, l.color);
                     } else if (!l.c.isSpace()) {
-                        p.setTransform(m);
+                        p().setTransform(m);
                         QFont f("sans-serif");
                         f.setPixelSize(std::max(1, static_cast<int>(l.size)));
-                        p.setFont(f);
-                        p.setPen(l.color);
-                        p.drawText(QPointF(x, y + ascent), QString(l.c));
+                        p().setFont(f);
+                        p().setPen(l.color);
+                        p().drawText(QPointF(x, y + ascent), QString(l.c));
                     }
                     x += l.advance;
                 }
                 y += ascent + descent + layout.leading / 20.0;
             }
         }
-        p.restore();
+        p().restore();
     }
 
     // Flash's own little HTML. Qt reads the same tags; sizes and faces are taken from the source,
@@ -636,8 +834,12 @@ private:
         say(html.mid(from));
     }
 
-    QPainter& p;
+    QPainter* painter_;
     Library& library;
+    const double scale;                 // pixels per unit of the stage
+    const std::set<LayerPath>& hidden;
+    LayerPath path_;                    // of what is being drawn
+    std::optional<Nine> nine_;          // of the nearest sprite above that has a grid
 };
 
 } // namespace
@@ -656,6 +858,8 @@ MovieView::MovieView(QWidget* parent) : QWidget(parent), library_(std::make_uniq
 
 void MovieView::show_document(const Document& document, const std::string& language, bool keep_frame) {
     const size_t frame = keep_frame ? frame_ : 0;
+    if (!keep_frame) hidden_.clear();
+    marked_.reset();
     root_ = {};
     library_ = std::make_unique<Library>();
     library_->language = language;
@@ -667,6 +871,8 @@ void MovieView::show_document(const Document& document, const std::string& langu
 
 void MovieView::show_sprite(std::optional<uint16_t> id) {
     sprite_ = id;
+    hidden_.clear();
+    marked_.reset();
     restart();
     emit frame_changed(0);
     update();
@@ -714,36 +920,107 @@ void MovieView::set_playing(bool on) {
     }
 }
 
-void MovieView::draw(QPainter& p, QRectF room) {
+QTransform MovieView::stage_transform(QSizeF room) const {
+    const QRectF stage = rect_of(movie_->scene.stage);
+    const double scale = stage.isEmpty() ? 1 : std::min(room.width() / stage.width(), room.height() / stage.height());
+    QTransform m;
+    m.translate(room.width() / 2, room.height() / 2);
+    m.scale(scale, scale);
+    if (!sprite_) m.translate(-stage.center().x(), -stage.center().y());  // a sprite's own middle is where it is placed
+    return m;
+}
+
+void MovieView::draw(QPainter& p, QSizeF room) {
     if (!movie_) return;
     const QRectF stage = rect_of(movie_->scene.stage);
     if (stage.isEmpty()) return;
-    const double scale = std::min(room.width() / stage.width(), room.height() / stage.height());
-    QTransform m;
-    m.translate(room.center().x(), room.center().y());
-    m.scale(scale, scale);
-    if (!sprite_) m.translate(-stage.center().x(), -stage.center().y());  // a sprite's own middle is where it is placed
+    const QTransform m = stage_transform(room);
     p.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
     if (!sprite_) {
         const auto& b = movie_->scene.background;
         p.fillRect(m.mapRect(stage), QColor(b[0], b[1], b[2]));
         p.setClipRect(m.mapRect(stage));
     }
-    Artist artist(p, *library_);
-    if (sprite_) artist.draw(root_, m, {});
-    else artist.children(root_, m, {});
+    Artist(p, *library_, m.m11(), hidden_).children(root_, m, {});
+}
+
+std::vector<MovieView::Layer> MovieView::layers() const {
+    std::vector<Layer> out;
+    auto add = [&](const auto& self, const Instance& i, std::vector<Layer>& to) -> void {
+        for (const auto& [depth, child] : i.children) {
+            Layer l;
+            l.depth = depth;
+            l.name = QString::fromStdString(child.placement.name);
+            l.mask = child.placement.clip.has_value();
+            if (!child.character) {
+                l.what = "Missing";
+            } else if (const auto* t = std::get_if<GfxEditText>(&child.character->what)) {
+                QString text = QString::fromStdString(library_->document ? library_->document->resolved(t->text.value_or(""), library_->language) : t->text.value_or(""));
+                text = text.remove(QRegularExpression("<[^>]*>")).simplified();
+                l.what = "Text" + (text.isEmpty() ? QString() : " \"" + (text.size() > 40 ? text.left(40) + "…" : text) + "\"");
+            } else {
+                l.what = std::holds_alternative<GfxStaticText>(child.character->what) ? "Fixed text"
+                       : std::holds_alternative<GfxButton>(child.character->what)     ? "Button"
+                       : child.timeline                                               ? "Sprite"
+                                                                                      : "Shape";
+                l.what += QString(" %1").arg(child.id);
+            }
+            self(self, child, l.inside);
+            to.push_back(std::move(l));
+        }
+    };
+    add(add, root_, out);
+    return out;
+}
+
+void MovieView::set_hidden(std::set<LayerPath> hidden) {
+    hidden_ = std::move(hidden);
+    update();
+}
+
+void MovieView::set_marked(std::optional<LayerPath> path) {
+    marked_ = std::move(path);
+    update();
+}
+
+std::optional<LayerPath> MovieView::layer_at(QPointF at, QSizeF room) {
+    if (!movie_) return {};
+    QImage none(1, 1, QImage::Format_ARGB32_Premultiplied);
+    QPainter p(&none);
+    const QTransform m = stage_transform(room);
+    return Artist(p, *library_, m.m11(), hidden_).find(root_, m, at);
+}
+
+void MovieView::mousePressEvent(QMouseEvent* event) {
+    if (event->button() == Qt::LeftButton) emit layer_clicked(layer_at(event->position(), size()).value_or(LayerPath{}));
 }
 
 void MovieView::paintEvent(QPaintEvent*) {
     // Drawn on an image: Qt's blend modes need one, and it looks the same everywhere.
-    QPainter(this).drawImage(0, 0, render(size()));
+    QPainter p(this);
+    p.drawImage(0, 0, render(size()));
+    if (!marked_ || !movie_) return;
+    const Instance* i = &root_;
+    QTransform m = stage_transform(size());
+    QRectF box;
+    for (int depth : *marked_) {
+        const auto at = i->children.find(depth);
+        if (at == i->children.end()) return;
+        i = &at->second;
+        box = Artist::bounds(*i, m);
+        if (i->placement.matrix) m = transform(*i->placement.matrix) * m;
+    }
+    p.setPen(QPen(Qt::black, 3));
+    p.drawRect(box);
+    p.setPen(QPen(QColor(255, 210, 60), 1));
+    p.drawRect(box);
 }
 
 QImage MovieView::render(QSize size) {
     QImage image(size.expandedTo({1, 1}), QImage::Format_ARGB32_Premultiplied);
     image.fill(QColor(96, 100, 106));
     QPainter p(&image);
-    draw(p, QRectF(QPointF(0, 0), QSizeF(size)));
+    draw(p, size);
     return image;
 }
 

@@ -7,9 +7,10 @@ them and changes the texts, pictures and names in them.
 
 ## What it does
 
-- **Movie** — The frames as the game draws them before any script runs, with its fonts and texts. Scripts
-  are not run, so a screen that its script fills or arranges looks empty or unfinished. Shadows, glows and
-  blurs are left out, stretched boxes are stretched as a whole, and line breaks can differ a little
+- **Movie** — The frames as the game draws them before any script runs, with its fonts, texts, shadows,
+  glows and stretched boxes. Scripts are not run, so a screen that its script fills looks empty, and one with
+  several states shows them on top of each other: the list beside it hides what is in the way. Click on
+  something in the picture to find it in the list. Line breaks can differ a little from the game's
 - **Texts** — Every text field with its text, font size, color and alignment. Much of the interface's
   text is not in the movies: `%[UI_HELLO]` in a text stands for a phrase of the client's `locale.xml`.
   The phrases are shown and can be changed here too, in every language

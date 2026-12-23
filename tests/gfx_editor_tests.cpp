@@ -11,6 +11,7 @@
 #include <QFile>
 #include <QSettings>
 #include <QTemporaryDir>
+#include <QTreeWidget>
 #include <cstdio>
 
 using namespace lu::assets;
@@ -146,26 +147,28 @@ static void test_window() {
     CHECK(gfx_write(w.document().movie()) == gfx_write(make_movie()));
 }
 
+// A square of one color, with its corner at 0, 0
+static std::vector<uint8_t> square(uint16_t id, uint8_t r, uint8_t b, int size = 1000) {
+    std::string bits;
+    auto put = [&](int v, int n) { for (int i = n - 1; i >= 0; --i) bits += (v >> i & 1) ? '1' : '0'; };
+    auto align = [&] { while (bits.size() % 8) bits += '0'; };
+    put(id & 255, 8); put(id >> 8, 8);
+    put(12, 5); put(0, 12); put(size, 12); put(0, 12); put(size, 12); align();  // bounds, in twentieths of a pixel
+    put(1, 8); put(0, 8); put(r, 8); put(0, 8); put(b, 8);  // one solid fill
+    put(0, 8);                                              // no lines
+    put(1, 4); put(0, 4);
+    put(0, 1); put(0b00100, 5); put(1, 1);                  // the fill on the right side
+    for (auto [vertical, d] : {std::pair{0, size}, {1, size}, {0, -size}, {1, -size}}) {
+        put(0b11, 2); put(10, 4); put(0, 1); put(vertical, 1); put(d, 12);
+    }
+    put(0, 6); align();
+    std::vector<uint8_t> out;
+    for (size_t i = 0; i < bits.size(); i += 8) out.push_back(static_cast<uint8_t>(std::stoi(bits.substr(i, 8), nullptr, 2)));
+    return out;
+}
+
 // A red square with a blue one placed over its right half, in the second frame.
 static void test_drawing() {
-    auto square = [](uint16_t id, uint8_t r, uint8_t b) {
-        std::string bits;
-        auto put = [&](int v, int n) { for (int i = n - 1; i >= 0; --i) bits += (v >> i & 1) ? '1' : '0'; };
-        auto align = [&] { while (bits.size() % 8) bits += '0'; };
-        put(id & 255, 8); put(id >> 8, 8);
-        put(12, 5); put(0, 12); put(1000, 12); put(0, 12); put(1000, 12); align();  // bounds: 50 pixels
-        put(1, 8); put(0, 8); put(r, 8); put(0, 8); put(b, 8);  // one solid fill
-        put(0, 8);                                              // no lines
-        put(1, 4); put(0, 4);
-        put(0, 1); put(0b00100, 5); put(1, 1);                  // the fill on the right side
-        for (auto [vertical, d] : {std::pair{0, 1000}, {1, 1000}, {0, -1000}, {1, -1000}}) {
-            put(0b11, 2); put(10, 4); put(0, 1); put(vertical, 1); put(d, 12);
-        }
-        put(0, 6); align();
-        std::vector<uint8_t> out;
-        for (size_t i = 0; i < bits.size(); i += 8) out.push_back(static_cast<uint8_t>(std::stoi(bits.substr(i, 8), nullptr, 2)));
-        return out;
-    };
     GfxFile f = make_movie();
     f.frame_size = {0, 1000, 0, 1000};
     f.frame_count = 2;
@@ -191,6 +194,68 @@ static void test_drawing() {
     CHECK(i.pixelColor(80, 50) == QColor(0, 0, 255));
     view.set_frame(0);
     CHECK(view.render({100, 100}).pixelColor(80, 50) == QColor(255, 0, 0));
+}
+
+// A box that keeps its corner when it is stretched, a shadow, and hiding.
+static void test_stretched_and_shadow() {
+    GfxFile f = make_movie();
+    f.frame_size = {0, 2000, 0, 2000};  // 100 pixels
+    f.frame_count = 1;
+    auto sprite = [](uint16_t id, const std::vector<GfxTag>& tags) {
+        std::vector<uint8_t> d = {static_cast<uint8_t>(id), 0, 1, 0};
+        const auto inner = gfx_write_tags(tags);
+        d.insert(d.end(), inner.begin(), inner.end());
+        return GfxTag{39, d};
+    };
+    // Red, 50 pixels, with a blue corner of 10
+    const GfxTag box = sprite(22, {{26, {0x06, 1, 0, 20, 0, 0}}, {26, {0x06, 2, 0, 21, 0, 0}}, {1, {}}, {0, {}}});
+    // Its grid: 10 to 40 pixels, as four numbers of 11 bits
+    std::string bits = "01011";
+    for (int v : {200, 800, 200, 800}) for (int i = 10; i >= 0; --i) bits += (v >> i & 1) ? '1' : '0';
+    std::vector<uint8_t> grid = {22, 0};
+    while (bits.size() % 8) bits += '0';
+    for (size_t i = 0; i < bits.size(); i += 8) grid.push_back(static_cast<uint8_t>(std::stoi(bits.substr(i, 8), nullptr, 2)));
+    // Placed twice as large: scales of 19 bits, 2.0 each
+    std::string scale = "110011";
+    for (int k = 0; k < 2; ++k) for (int i = 18; i >= 0; --i) scale += (131072 >> i & 1) ? '1' : '0';
+    scale += "000000";
+    std::vector<uint8_t> place = {0x06, 1, 0, 22, 0};
+    while (scale.size() % 8) scale += '0';
+    for (size_t i = 0; i < scale.size(); i += 8) place.push_back(static_cast<uint8_t>(std::stoi(scale.substr(i, 8), nullptr, 2)));
+
+    QTemporaryDir dir;
+    auto show = [&](MovieView& view, Document& d, std::vector<GfxTag> tags) {
+        f.tags = std::move(tags);
+        write(dir.filePath("s.gfx"), bytes(gfx_write(f)));
+        d.open(dir.filePath("s.gfx"));
+        for (const auto& p : gfx_scene(d.movie()).problems) CHECK(!p.c_str());
+        view.show_document(d, "", false);
+    };
+    const GfxTag red{2, square(20, 255, 0)}, blue{2, square(21, 0, 255, 200)}, frame{1, {}}, end{0, {}};
+    MovieView view;
+    Document d;
+    show(view, d, {red, blue, box, {78, grid}, {26, place}, frame, end});
+    QImage i = view.render({100, 100});
+    CHECK(i.pixelColor(5, 5) == QColor(0, 0, 255));
+    CHECK(i.pixelColor(14, 14) == QColor(255, 0, 0));  // blue without the grid
+    CHECK(i.pixelColor(95, 95) == QColor(255, 0, 0));
+    // The list, and what is under the pointer
+    const auto layers = view.layers();
+    CHECK(layers.size() == 1 && layers[0].what == "Sprite 22" && layers[0].inside.size() == 2);
+    CHECK(view.layer_at({5, 5}, {100, 100}) == (LayerPath{1, 2}));
+    CHECK(view.layer_at({60, 60}, {100, 100}) == (LayerPath{1, 1}));
+    view.set_hidden({{1, 2}});
+    CHECK(view.render({100, 100}).pixelColor(5, 5) == QColor(255, 0, 0));
+    CHECK(view.layer_at({5, 5}, {100, 100}) == (LayerPath{1, 1}));
+
+    // A black shadow 10 pixels to the right, not blurred
+    const std::vector<uint8_t> shadowed = {0x02, 0x01, 1, 0, 20, 0, 1, 0, 0, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0,
+                                           0, 0, 0, 0, 0, 0, 10, 0, 0, 1, 0x21};
+    show(view, d, {{9, {255, 255, 255}}, red, {70, shadowed}, frame, end});
+    i = view.render({100, 100});
+    CHECK(i.pixelColor(45, 25) == QColor(255, 0, 0));
+    CHECK(i.pixelColor(55, 25) == QColor(0, 0, 0));
+    CHECK(i.pixelColor(65, 25) == QColor(255, 255, 255));
 }
 
 static void test_client(const QString& folder) {
@@ -234,9 +299,21 @@ int main(int argc, char** argv) {
     app.setOrganizationName("LU-Rebuilt");
     app.setApplicationName("GfxEditorTests");
     if (argc > 3 && QByteArray(argv[1]) == "--draw") return draw(argc, argv);
+    if (argc > 3 && QByteArray(argv[1]) == "--window") {  // a picture of the window with a movie: --window OUT MOVIE
+        MainWindow w;
+        w.resize(1300, 800);
+        w.open_path(argv[3]);
+        w.show();
+        auto* tree = w.findChildren<QTreeWidget*>().front();
+        for (auto* t : w.findChildren<QTreeWidget*>()) if (t->headerItem()->text(0) == "Layer") tree = t;
+        if (auto* top = tree->topLevelItem(0)) { top->setExpanded(true); tree->setCurrentItem(top->childCount() ? top->child(0) : top); }
+        QApplication::processEvents();
+        return w.grab().save(argv[2]) ? 0 : 1;
+    }
     test_document();
     test_window();
     test_drawing();
+    test_stretched_and_shadow();
     if (argc > 1) test_client(argv[1]);
     std::printf(failures ? "%d failed\n" : "all passed\n", failures);
     return failures != 0;

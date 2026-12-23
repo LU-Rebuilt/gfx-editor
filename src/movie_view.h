@@ -3,7 +3,7 @@
 //
 // Timelines run as in the game, scripts do not: except that a frame whose only action is stop()
 // stops there. So a screen that its script fills or arranges looks as it does before that.
-// Shadows, glows and blurs are left out.
+// Shadows and glows are drawn; blurs of things themselves, which 1.10.64 does not have, are not.
 
 #include "document.h"
 #include "scaleform/gfx/gfx_scene.h"
@@ -16,6 +16,8 @@
 #include <QWidget>
 #include <map>
 #include <memory>
+#include <set>
+#include <vector>
 
 namespace gfx_editor {
 
@@ -84,6 +86,9 @@ struct Instance {
     void advance();
 };
 
+// Where something is: its depth in the movie, then in the sprite it is in, and so on.
+using LayerPath = std::vector<int>;
+
 class MovieView : public QWidget {
     Q_OBJECT
 public:
@@ -99,20 +104,38 @@ public:
     const QStringList& missing() const { return library_->missing; }
     QImage render(QSize size);  // what is shown now, on the movie's background
 
+    // What is on the screen now, from the bottom up
+    struct Layer {
+        int depth = 0;
+        QString name, what;
+        bool mask = false;      // not seen itself: it cuts what is above it
+        std::vector<Layer> inside;
+    };
+    std::vector<Layer> layers() const;
+    const std::set<LayerPath>& hidden() const { return hidden_; }
+    void set_hidden(std::set<LayerPath> hidden);  // kept over the frames, until another movie is shown
+    void set_marked(std::optional<LayerPath> path);
+    std::optional<LayerPath> layer_at(QPointF at, QSizeF room);
+
 signals:
     void frame_changed(int frame);
+    void layer_clicked(const std::vector<int>& path);  // empty: nothing there
 
 protected:
     void paintEvent(QPaintEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
 
 private:
     void restart();
-    void draw(QPainter& p, QRectF room);
+    void draw(QPainter& p, QSizeF room);
+    QTransform stage_transform(QSizeF room) const;
     std::unique_ptr<Library> library_;
     Movie* movie_ = nullptr;
     std::optional<uint16_t> sprite_;
     Instance root_;
     size_t frame_ = 0;
+    std::set<LayerPath> hidden_;
+    std::optional<LayerPath> marked_;
     QTimer timer_;
 };
 

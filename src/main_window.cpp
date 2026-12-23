@@ -9,6 +9,8 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QMenuBar>
+#include <QMenu>
+#include <QTreeWidgetItemIterator>
 #include <QMessageBox>
 #include <QPainter>
 #include <QSettings>
@@ -171,6 +173,12 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
 
 // ---- the tabs -----------------------------------------------------------------
 
+static LayerPath path_of(const QTreeWidgetItem* item) {
+    LayerPath path;
+    for (; item; item = item->parent()) path.insert(path.begin(), item->data(0, Qt::UserRole).toInt());
+    return path;
+}
+
 void MainWindow::build_view() {
     view_ = new MovieView;
     sprites_ = new QComboBox;
@@ -192,6 +200,7 @@ void MainWindow::build_view() {
     connect(sprites_, &QComboBox::activated, this, [this](int i) {
         const QVariant id = sprites_->itemData(i);
         view_->show_sprite(id.isValid() ? std::optional(static_cast<uint16_t>(id.toUInt())) : std::nullopt);
+        layers_shown_.clear();
         show_frames();
     });
     auto* bottom = new QHBoxLayout;
@@ -201,13 +210,124 @@ void MainWindow::build_view() {
     bottom->addWidget(frame_);
     auto* page = new QWidget;
     auto* layout = new QVBoxLayout(page);
-    layout->addWidget(view_, 1);
+    layers_ = new QTreeWidget;
+    layers_->setHeaderLabels({"Layer", "What"});
+    layers_->setColumnWidth(0, 170);
+    layers_->setContextMenuPolicy(Qt::CustomContextMenu);
+    layers_->setToolTip("What is on the screen, the topmost first. Untick something to hide it here; the movie itself is not changed.");
+    connect(layers_, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem* item, int) {
+        if (filling_) return;
+        auto hidden = view_->hidden();
+        const LayerPath path = path_of(item);
+        if (item->checkState(0) == Qt::Checked) hidden.erase(path);
+        else hidden.insert(path);
+        view_->set_hidden(std::move(hidden));
+    });
+    connect(layers_, &QTreeWidget::currentItemChanged, this, [this](QTreeWidgetItem* item) {
+        if (!filling_) view_->set_marked(item ? std::optional(path_of(item)) : std::nullopt);
+    });
+    connect(layers_, &QTreeWidget::customContextMenuRequested, this, [this](QPoint at) {
+        auto* item = layers_->itemAt(at);
+        if (!item) return;
+        const LayerPath path = path_of(item);
+        QMenu menu;
+        menu.addAction("Show only this", this, [this, path] {
+            // Everything beside the way to it
+            hide_layers([&](const LayerPath& p) {
+                const size_t n = p.size();
+                return n <= path.size() && std::equal(p.begin(), p.end() - 1, path.begin()) && p.back() != path[n - 1];
+            });
+        });
+        menu.exec(layers_->viewport()->mapToGlobal(at));
+    });
+    connect(view_, &MovieView::layer_clicked, this, [this](const LayerPath& path) {
+        QTreeWidgetItem* item = nullptr;
+        for (int depth : path) {
+            QTreeWidgetItem* next = nullptr;
+            for (int i = 0; i < (item ? item->childCount() : layers_->topLevelItemCount()) && !next; ++i) {
+                auto* c = item ? item->child(i) : layers_->topLevelItem(i);
+                if (c->data(0, Qt::UserRole).toInt() == depth) next = c;
+            }
+            if (!next) break;
+            item = next;
+        }
+        layers_->setCurrentItem(item);
+        if (item) layers_->scrollToItem(item);
+        else view_->set_marked({});
+    });
+    auto* show_all = new QPushButton("Show all layers");
+    connect(show_all, &QPushButton::clicked, this, [this] { hide_layers([](const LayerPath&) { return false; }); });
+    auto* side = new QWidget;
+    auto* side_layout = new QVBoxLayout(side);
+    side_layout->setContentsMargins(0, 0, 0, 0);
+    side_layout->addWidget(layers_, 1);
+    side_layout->addWidget(show_all);
+    auto* split = new QSplitter;
+    split->addWidget(view_);
+    split->addWidget(side);
+    split->setStretchFactor(0, 1);
+    split->setSizes({700, 320});
+    layout->addWidget(split, 1);
     layout->addLayout(bottom);
     layout->addWidget(view_note_);
     tabs_->addTab(page, "Movie");
 }
 
+void MainWindow::fill_layers() {
+    const auto layers = view_->layers();
+    QString text;
+    auto write = [&](const auto& self, const std::vector<MovieView::Layer>& list) -> void {
+        for (const auto& l : list) {
+            text += QString("%1 %2 %3(").arg(l.depth).arg(l.name, l.what);
+            self(self, l.inside);
+            text += ")";
+        }
+    };
+    write(write, layers);
+    if (text == layers_shown_) return;
+    layers_shown_ = text;
+
+    const bool was = filling_;
+    filling_ = true;
+    // What was open and chosen stays so.
+    std::set<LayerPath> open;
+    const LayerPath current = path_of(layers_->currentItem());
+    for (QTreeWidgetItemIterator i(layers_); *i; ++i) if ((*i)->isExpanded()) open.insert(path_of(*i));
+    layers_->clear();
+    LayerPath path;
+    auto add = [&](const auto& self, const std::vector<MovieView::Layer>& list, QTreeWidgetItem* parent) -> void {
+        for (auto l = list.rbegin(); l != list.rend(); ++l) {
+            path.push_back(l->depth);
+            auto* item = parent ? new QTreeWidgetItem(parent) : new QTreeWidgetItem(layers_);
+            item->setText(0, l->name.isEmpty() ? QString("(%1)").arg(l->depth) : l->name);
+            item->setText(1, l->mask ? l->what + ", a mask" : l->what);
+            item->setData(0, Qt::UserRole, l->depth);
+            item->setCheckState(0, view_->hidden().count(path) ? Qt::Unchecked : Qt::Checked);
+            self(self, l->inside, item);
+            item->setExpanded(open.count(path) > 0);
+            if (path == current) layers_->setCurrentItem(item);
+            path.pop_back();
+        }
+    };
+    add(add, layers, nullptr);
+    filling_ = was;
+}
+
+void MainWindow::hide_layers(const std::function<bool(const LayerPath&)>& hide) {
+    std::set<LayerPath> hidden;
+    filling_ = true;
+    for (QTreeWidgetItemIterator i(layers_); *i; ++i) {
+        const LayerPath path = path_of(*i);
+        const bool gone = hide(path);
+        if (gone) hidden.insert(path);
+        (*i)->setCheckState(0, gone ? Qt::Unchecked : Qt::Checked);
+    }
+    filling_ = false;
+    view_->set_hidden(std::move(hidden));
+}
+
 void MainWindow::show_frames() {
+    fill_layers();
     const bool was = filling_;
     filling_ = true;
     frames_->setRange(0, static_cast<int>(view_->frame_count()) - 1);
@@ -466,6 +586,7 @@ void MainWindow::fill() {
             for (const auto& t : doc_.movie().tags)
                 if (t.type == 39 && t.data.size() > 1 && (t.data[0] | t.data[1] << 8) == id) sprites_->addItem("Sprite " + q(name), id);
     view_->show_document(doc_, language_->currentText().toStdString(), false);
+    layers_shown_.clear();
 
     names_->clear();
     auto section = [this](const QString& title) {
