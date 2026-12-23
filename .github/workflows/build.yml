@@ -6,6 +6,10 @@ name: Build
 on:
   workflow_call:
     inputs:
+      macos:
+        description: Build for macOS as well
+        type: boolean
+        default: true
       artifact:
         description: Start of the archives' names
         type: string
@@ -145,6 +149,7 @@ jobs:
 
   macos:
     name: macOS (x86_64 and arm64)
+    if: inputs.macos
     needs: linux
     # Intel machines: GitHub reports a capacity shortage only for its arm64 Macs, whose jobs are
     # cancelled when no machine turns up. Xcode builds both architectures here; this machine
