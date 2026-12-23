@@ -1,0 +1,46 @@
+# gfx-editor
+
+> **Work in progress**
+
+An editor for LEGO Universe's user interface movies (`.gfx`, Scaleform's kind of Flash). It shows
+them and changes the texts, pictures and names in them.
+
+## What it does
+
+- **Movie** — The frames as the game draws them before any script runs, with its fonts and texts. Scripts
+  are not run, so a screen that its script fills or arranges looks empty or unfinished. Shadows, glows and
+  blurs are left out, stretched boxes are stretched as a whole, and line breaks can differ a little
+- **Texts** — Every text field with its text, font size, color and alignment. Much of the interface's
+  text is not in the movies: `%[UI_HELLO]` in a text stands for a phrase of the client's `locale.xml`.
+  The phrases are shown and can be changed here too, in every language
+- **Pictures** — The movies hold no pictures, only the names of `.dds` files beside them. Look at them,
+  save them as PNG, replace them, or use another file
+- **Script strings** — The strings of the ActionScript code. They include names of variables and functions
+- **Names** — What other movies and scripts can refer to, and the frame labels
+
+Open a movie, or a folder such as the client's `res/ui` to list all of them.
+
+## How files are treated
+
+- Movies and `locale.xml` are written when you save. The first time, the old file is kept beside the new
+  one as `<name>.before-edits.gfx` (or `.xml`)
+- Replacing a picture writes the `.dds` at once, uncompressed, with the same kind of backup
+- `locale.xml` is found in a `locale` folder above the movie, or loaded from the File menu
+- Everything that was not edited stays byte for byte
+
+Not tried in the game yet.
+
+## Building
+
+Requires CMake 3.25+, C++20 and Qt6 (Widgets).
+
+```bash
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+```
+
+[lu-assets](https://github.com/LU-Rebuilt/lu-assets) is fetched automatically and does the reading and writing.
+
+## License
+
+[GNU Affero General Public License v3.0](https://www.gnu.org/licenses/agpl-3.0.html) (AGPLv3)

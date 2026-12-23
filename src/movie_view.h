@@ -1,0 +1,119 @@
+#pragma once
+// movie_view.h — draws a movie's frames.
+//
+// Timelines run as in the game, scripts do not: except that a frame whose only action is stop()
+// stops there. So a screen that its script fills or arranges looks as it does before that.
+// Shadows, glows and blurs are left out.
+
+#include "document.h"
+#include "scaleform/gfx/gfx_scene.h"
+
+#include <QHash>
+#include <QPainter>
+#include <QPainterPath>
+#include <QSet>
+#include <QTimer>
+#include <QWidget>
+#include <map>
+#include <memory>
+
+namespace gfx_editor {
+
+class Library;
+
+// One movie with its pictures.
+class Movie {
+public:
+    Movie(Library& library, QString path, lu::assets::GfxScene scene);
+
+    struct Found { Movie* movie = nullptr; const lu::assets::GfxCharacter* character = nullptr; uint16_t id = 0; };
+    Found character(uint16_t id);                     // here, or in the movie it is imported from
+    std::optional<QImage> picture(uint16_t id);       // of a bitmap character, in its size in the movie's units
+    const std::vector<std::map<uint16_t, lu::assets::GfxPlacement>>& frames(const lu::assets::GfxTimeline& timeline);
+    const QPainterPath& path(const lu::assets::GfxLayer& layer);
+
+    Library& library;
+    const QString path_;
+    const lu::assets::GfxScene scene;
+
+private:
+    // What each frame shows, by depth; with the frame where each thing came
+    std::map<const lu::assets::GfxTimeline*, std::vector<std::map<uint16_t, lu::assets::GfxPlacement>>> frames_;
+    std::map<const lu::assets::GfxLayer*, QPainterPath> paths_;
+    std::map<uint16_t, std::optional<QImage>> pictures_;
+};
+
+// The open movie and all it imports from.
+class Library {
+public:
+    // The open one, from the document rather than from the disk.
+    Movie* open(const Document& document);
+    Movie* load(const QString& path);  // nullptr if it cannot be read
+    // A font with outlines: the character's own, or by its name in any loaded movie.
+    struct Font { const lu::assets::GfxFont* outlines = nullptr; const lu::assets::GfxFont* own = nullptr; };
+    Font font(Movie& movie, uint16_t id);
+    const lu::assets::GfxFont* font(const QString& name, bool bold);
+    static int glyph(const lu::assets::GfxFont& font, char16_t code);  // -1: none
+    const QPainterPath& glyph_path(const lu::assets::GfxFont& font, int index);
+
+    QStringList missing;  // what could not be found or read
+    const Document* document = nullptr;
+    std::string language;
+
+private:
+    void find_fonts();
+    std::map<QString, std::unique_ptr<Movie>> movies_;
+    std::multimap<QString, const lu::assets::GfxFont*> fonts_;
+    bool fonts_known_ = false;
+    std::map<std::pair<const lu::assets::GfxFont*, int>, QPainterPath> glyphs_;
+    std::map<const lu::assets::GfxFont*, std::map<char16_t, int>> codes_;
+};
+
+// Something placed in a movie, with the frame it is at.
+struct Instance {
+    Movie* movie = nullptr;
+    const lu::assets::GfxCharacter* character = nullptr;
+    const lu::assets::GfxTimeline* timeline = nullptr;  // sprites and the movie itself
+    lu::assets::GfxPlacement placement;
+    uint16_t id = 0;
+    size_t frame = 0;
+    bool stopped = false;
+    std::map<int, Instance> children;  // by depth
+
+    void go_to(size_t frame);
+    void advance();
+};
+
+class MovieView : public QWidget {
+    Q_OBJECT
+public:
+    explicit MovieView(QWidget* parent = nullptr);
+
+    // Show the document's movie, or one sprite of it. keep_frame: after an edit.
+    void show_document(const Document& document, const std::string& language, bool keep_frame);
+    void show_sprite(std::optional<uint16_t> id);
+    size_t frame_count() const;
+    size_t frame() const { return frame_; }
+    void set_frame(size_t frame);
+    void set_playing(bool on);
+    const QStringList& missing() const { return library_->missing; }
+    QImage render(QSize size);  // what is shown now, on the movie's background
+
+signals:
+    void frame_changed(int frame);
+
+protected:
+    void paintEvent(QPaintEvent* event) override;
+
+private:
+    void restart();
+    void draw(QPainter& p, QRectF room);
+    std::unique_ptr<Library> library_;
+    Movie* movie_ = nullptr;
+    std::optional<uint16_t> sprite_;
+    Instance root_;
+    size_t frame_ = 0;
+    QTimer timer_;
+};
+
+} // namespace gfx_editor
