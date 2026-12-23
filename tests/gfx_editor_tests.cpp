@@ -199,6 +199,35 @@ static void test_drawing() {
     CHECK(view.render({100, 100}).pixelColor(80, 50) == QColor(255, 0, 0));
 }
 
+// A movie as a picture for a model: a named thing in another color, with another movie in it, gone.
+static void test_still_movie() {
+    QTemporaryDir dir;
+    auto movie = [&](const QString& name, uint8_t red, uint8_t blue) {
+        GfxFile f = make_movie();
+        f.frame_size = {0, 1000, 0, 1000};
+        f.frame_count = 1;
+        std::vector<uint8_t> sprite = {30, 0, 1, 0};
+        const auto inner = gfx_write_tags({{26, {0x06, 1, 0, 20, 0, 0x00}}, {1, {}}, {0, {}}});
+        sprite.insert(sprite.end(), inner.begin(), inner.end());
+        const std::vector<uint8_t> place = {0x26, 1, 0, 30, 0, 0x00, 'A', 0};  // with a name
+        f.tags = {{2, square(20, red, blue)}, {39, sprite}, {26, place}, {1, {}}, {0, {}}};
+        write(dir.filePath(name), bytes(gfx_write(f)));
+    };
+    movie("one.gfx", 255, 0);
+    movie("two.gfx", 0, 255);
+    StillMovie m(dir.filePath("one.gfx"));
+    CHECK(m.is_open());
+    CHECK(m.picture({100, 100}).pixelColor(20, 50) == QColor(255, 0, 0));
+    CHECK(m.set_color("A", QColor(0, 200, 0)) && !m.set_color("B", Qt::red) && !m.set_color("A/B", Qt::red));
+    CHECK(m.picture({100, 100}).pixelColor(20, 50) == QColor(0, 200, 0));
+    StillMovie n(dir.filePath("one.gfx"));
+    CHECK(n.load_into("A", dir.filePath("two.gfx")) && !n.load_into("A", dir.filePath("three.gfx")));
+    CHECK(n.picture({100, 100}).pixelColor(20, 50) == QColor(0, 0, 255));
+    CHECK(n.remove("A") && !n.remove("A"));
+    CHECK(n.picture({100, 100}).pixelColor(20, 50).alpha() == 0);
+    CHECK(!StillMovie(dir.filePath("three.gfx")).is_open());
+}
+
 // A box that keeps its corner when it is stretched, a shadow, and hiding.
 static void test_stretched_and_shadow() {
     GfxFile f = make_movie();
@@ -338,6 +367,7 @@ int main(int argc, char** argv) {
     test_document();
     test_window();
     test_drawing();
+    test_still_movie();
     test_stretched_and_shadow();
     test_code();
     if (argc > 1) test_client(argv[1]);

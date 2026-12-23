@@ -1016,6 +1016,73 @@ void MovieView::paintEvent(QPaintEvent*) {
     p.drawRect(box);
 }
 
+// ---- pictures for models ---------------------------------------------------------
+
+StillMovie::StillMovie(const QString& path) : library_(std::make_unique<Library>()) {
+    movie_ = library_->load(path);
+    if (movie_) root_ = start(*movie_);
+}
+
+StillMovie::~StillMovie() = default;
+
+Instance StillMovie::start(Movie& movie) {
+    Instance root;
+    root.movie = &movie;
+    root.timeline = &movie.scene.root;
+    root.go_to(0);
+    return root;
+}
+
+Instance* StillMovie::find(const QString& name) {
+    Instance* at = &root_;
+    for (const QString& part : name.split('/')) {
+        Instance* next = nullptr;
+        for (auto& [depth, child] : at->children)
+            if (child.placement.name == part.toStdString()) next = &child;
+        if (!next) return nullptr;
+        at = next;
+    }
+    return at;
+}
+
+bool StillMovie::load_into(const QString& name, const QString& path) {
+    Instance* at = find(name);
+    Movie* other = at ? library_->load(path) : nullptr;
+    if (!other) return false;
+    at->children = start(*other).children;
+    return true;
+}
+
+bool StillMovie::set_color(const QString& name, const QColor& color) {
+    Instance* at = find(name);
+    if (!at) return false;
+    GfxColorTransform c;
+    c.multiply = {0, 0, 0, 1};
+    c.add = {static_cast<double>(color.red()), static_cast<double>(color.green()), static_cast<double>(color.blue()), 0};
+    at->placement.color = c;
+    return true;
+}
+
+bool StillMovie::remove(const QString& name) {
+    const qsizetype cut = name.lastIndexOf('/');
+    Instance* parent = cut < 0 ? &root_ : find(name.left(cut));
+    if (!parent) return false;
+    return std::erase_if(parent->children, [&](const auto& c) { return c.second.placement.name == name.mid(cut + 1).toStdString(); }) > 0;
+}
+
+QImage StillMovie::picture(QSize size) const {
+    QImage image(size.expandedTo({1, 1}), QImage::Format_ARGB32_Premultiplied);
+    image.fill(Qt::transparent);
+    const QRectF stage = movie_ ? rect_of(movie_->scene.stage) : QRectF();
+    if (stage.isEmpty()) return image;
+    QPainter p(&image);
+    p.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+    const QTransform m = QTransform::fromTranslate(-stage.x(), -stage.y()) * QTransform::fromScale(image.width() / stage.width(), image.height() / stage.height());
+    Artist(p, *library_, m.m11(), {}).children(root_, m, {});
+    p.end();
+    return image;
+}
+
 QImage MovieView::render(QSize size) {
     QImage image(size.expandedTo({1, 1}), QImage::Format_ARGB32_Premultiplied);
     image.fill(QColor(96, 100, 106));

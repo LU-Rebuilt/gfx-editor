@@ -86,6 +86,29 @@ struct Instance {
     void advance();
 };
 
+// A movie at its first frame, without its background: what the client paints onto a minifig.
+// Its scripts do not run; the functions below do what they would. Things are named by their
+// path, "TorsoBindPoint_Game/Torso/Base"; the functions return whether there is one.
+class StillMovie {
+public:
+    explicit StillMovie(const QString& path);
+    ~StillMovie();
+    bool is_open() const { return root_.timeline; }
+    // MovieClipLoader.loadClip: the first frame of another movie in place of what is in the thing
+    bool load_into(const QString& name, const QString& path);
+    bool set_color(const QString& name, const QColor& color);  // Color.setRGB: all of it in one color
+    bool remove(const QString& name);
+    QImage picture(QSize size) const;
+    const QStringList& missing() const { return library_->missing; }
+
+private:
+    Instance* find(const QString& name);
+    static Instance start(Movie& movie);
+    std::unique_ptr<Library> library_;
+    Movie* movie_ = nullptr;
+    Instance root_;
+};
+
 // Where something is: its depth in the movie, then in the sprite it is in, and so on.
 using LayerPath = std::vector<int>;
 
