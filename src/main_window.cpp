@@ -199,13 +199,64 @@ void MainWindow::build_view() {
     connect(view_, &MovieView::frame_changed, this, &MainWindow::show_frames);
     connect(sprites_, &QComboBox::activated, this, [this](int i) {
         const QVariant id = sprites_->itemData(i);
+        if (scripts_on_->isChecked()) scripts_on_->setChecked(false);  // a sprite alone has no scripts to rely on
         view_->show_sprite(id.isValid() ? std::optional(static_cast<uint16_t>(id.toUInt())) : std::nullopt);
         layers_shown_.clear();
         show_frames();
     });
+    scripts_on_ = new QCheckBox("Run scripts");
+    scripts_on_->setToolTip("Runs the movie from the start as the game does. The mouse works in it. What it asks the game stays unanswered, except for texts.");
+    log_ = new QPlainTextEdit;
+    log_->setReadOnly(true);
+    log_->setMaximumBlockCount(2000);
+    log_->setPlaceholderText("What the scripts write and what they ask the game");
+    tell_ = new QLineEdit;
+    tell_->setPlaceholderText("Tell the movie something, as the game would:  title.text = \"Hello\"   or   setText(\"Hello\", 3)   or a name to see its value");
+    tell_->setClearButtonEnabled(true);
+    connect(tell_, &QLineEdit::returnPressed, this, &MainWindow::tell_movie);
+    console_ = new QWidget;
+    auto* console_layout = new QVBoxLayout(console_);
+    console_layout->setContentsMargins(0, 0, 0, 0);
+    console_layout->addWidget(log_);
+    can_call_ = new QComboBox;
+    can_call_->setMinimumWidth(240);
+    can_call_->setToolTip("The functions of this movie. Choosing one puts it in the line, with what it reads; fill in the values and press Enter.");
+    connect(can_call_, &QComboBox::activated, this, [this](int i) {
+        if (const QString line = can_call_->itemData(i).toString(); !line.isEmpty()) {
+            tell_->setText(line);
+            tell_->setFocus();
+            const qsizetype first = line.indexOf("\"\"");  // the first value to fill in
+            if (first >= 0) tell_->setCursorPosition(static_cast<int>(first) + 1);
+        }
+    });
+    auto* line = new QHBoxLayout;
+    line->addWidget(can_call_);
+    line->addWidget(tell_, 1);
+    console_layout->addLayout(line);
+    console_->setMaximumHeight(170);
+    console_->hide();
+    connect(scripts_on_, &QCheckBox::toggled, this, [this](bool on) {
+        log_->clear();
+        view_->set_running(on);
+        if (on && sprites_->currentIndex() > 0) sprites_->setCurrentIndex(0);
+        console_->setVisible(on);
+        play_->setChecked(on);
+        if (on) list_functions();
+        layers_shown_.clear();
+        show_frames();
+        show_note();
+    });
+    connect(view_, &MovieView::script_log, this, [this] {
+        const auto& lines = view_->player()->log();
+        QStringList text;
+        for (const auto& l : lines) text << q(l);
+        log_->setPlainText(text.mid(std::max<qsizetype>(0, text.size() - 1000)).join("\n"));
+        log_->moveCursor(QTextCursor::End);
+    });
     auto* bottom = new QHBoxLayout;
     bottom->addWidget(sprites_);
     bottom->addWidget(play_);
+    bottom->addWidget(scripts_on_);
     bottom->addWidget(frames_, 1);
     bottom->addWidget(frame_);
     auto* page = new QWidget;
@@ -269,6 +320,7 @@ void MainWindow::build_view() {
     split->setSizes({700, 320});
     layout->addWidget(split, 1);
     layout->addLayout(bottom);
+    layout->addWidget(console_);
     layout->addWidget(view_note_);
     tabs_->addTab(page, "Movie");
 }
@@ -332,7 +384,7 @@ void MainWindow::show_frames() {
     filling_ = true;
     frames_->setRange(0, static_cast<int>(view_->frame_count()) - 1);
     frames_->setValue(static_cast<int>(view_->frame()));
-    frames_->setEnabled(view_->frame_count() > 1);
+    frames_->setEnabled(view_->frame_count() > 1 && !view_->running());
     // The last label at or before this frame
     QString label;
     if (doc_.is_open() && !sprites_->currentData().isValid())
@@ -344,6 +396,43 @@ void MainWindow::show_frames() {
         }
     frame_->setText(QString("Frame %1 of %2 %3").arg(view_->frame() + 1).arg(view_->frame_count()).arg(label));
     filling_ = was;
+}
+
+void MainWindow::show_note() {
+    const QStringList& missing = view_->missing();
+    view_note_->setText((view_->running() ? QString("Scripts are running. What the movie waits for from the game does not come: tell it above.") : QString("Scripts are not run, so a screen that its script fills looks empty here.")) +
+                        (missing.isEmpty() ? QString() : " Not found: " + missing.mid(0, 6).join(", ") + (missing.size() > 6 ? ", …" : "")));
+}
+
+void MainWindow::list_functions() {
+    can_call_->clear();
+    can_call_->addItem("What the game can call…");
+    if (!view_->player()) return;
+    for (const auto& f : view_->player()->functions()) {
+        QStringList values;
+        for (size_t i = 0; i < f.parameters.size(); ++i) {
+            QStringList members;
+            if (i == 0) for (const auto& m : f.members) members << q(m) + ": \"\"";
+            values << (members.isEmpty() ? QString("\"\"") : "{" + members.join(", ") + "}");
+        }
+        QStringList names;
+        for (const auto& p : f.parameters) names << q(p);
+        can_call_->addItem(q(f.name) + "(" + names.join(", ") + ")", q(f.name) + "(" + values.join(", ") + ")");
+    }
+}
+
+void MainWindow::tell_movie() {
+    GfxPlayer* player = view_->player();
+    if (!player || tell_->text().trimmed().isEmpty()) return;
+    try {
+        const GfxValue v = player->run_line(tell_->text().toStdString());
+        const QString answer = q(player->text_of(v));
+        view_->refresh();
+        log_->appendPlainText("> " + tell_->text() + "\n" + answer);
+        tell_->clear();
+    } catch (const std::exception& e) {
+        log_->appendPlainText("> " + tell_->text() + "\n⚠ " + q(e.what()));
+    }
 }
 
 void MainWindow::build_texts() {
@@ -582,6 +671,7 @@ void MainWindow::fill() {
     texts_->setRowCount(0);
     images_->setRowCount(0);
     play_->setChecked(false);
+    scripts_on_->setChecked(false);
     sprites_->clear();
     sprites_->addItem("The movie");
     for (const auto& e : doc_.content().exports)
@@ -687,9 +777,7 @@ void MainWindow::refresh() {
         }
     view_->show_document(doc_, language, true);
     show_frames();
-    const QStringList& missing = view_->missing();
-    view_note_->setText("Scripts are not run, so a screen that its script fills looks empty here." +
-                        (missing.isEmpty() ? QString() : " Not found: " + missing.mid(0, 6).join(", ") + (missing.size() > 6 ? ", …" : "")));
+    show_note();
     filling_ = false;
     show_text();
     show_image();

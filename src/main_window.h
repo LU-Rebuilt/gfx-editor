@@ -29,6 +29,7 @@ public:
     void open_path(const QString& path);  // a movie, or a folder whose movies are listed
     void reopen_folder();                 // the last one
     Document& document() { return doc_; }
+    MovieView* view() { return view_; }
 
 protected:
     void closeEvent(QCloseEvent* event) override;
@@ -50,6 +51,9 @@ private:
     void refresh();           // after a change
     void fill_scripts();
     void show_frames();
+    void tell_movie();        // the line below the movie
+    void show_note();
+    void list_functions();
     void fill_layers();        // what is on the screen, if that changed
     void hide_layers(const std::function<bool(const LayerPath&)>& hide);
     void show_text();
@@ -72,6 +76,11 @@ private:
     QComboBox* sprites_;
     QSlider* frames_;
     QPushButton* play_;
+    QCheckBox* scripts_on_;
+    QPlainTextEdit* log_;
+    QLineEdit* tell_;
+    QWidget* console_;
+    QComboBox* can_call_;
     QLabel *frame_, *view_note_;
     QTreeWidget* layers_;
     QString layers_shown_;  // the list as text, to see whether it changed

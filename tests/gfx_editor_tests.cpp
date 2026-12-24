@@ -7,6 +7,9 @@
 #include "scaleform/gfx/gfx_writer.h"
 
 #include <QApplication>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QLineEdit>
 #include <QDirIterator>
 #include <QDir>
 #include <QFile>
@@ -290,6 +293,53 @@ static void test_stretched_and_shadow() {
     CHECK(i.pixelColor(65, 25) == QColor(255, 255, 255));
 }
 
+// The movie runs in a player: what a script makes is drawn, under the mouse too
+static void test_running() {
+    QTemporaryDir dir;
+    GfxFile f;
+    f.swf_version = 8;
+    f.frame_rate = 30 * 256;
+    f.frame_count = 1;
+    f.frame_size = {0, 2000, 0, 2000};
+    GfxTag background, show, end;
+    background.type = 9;
+    background.data = {0, 0, 255};
+    show.type = 1;
+    f.tags = {background, show, end};
+    const auto bytes = gfx_write(f);
+    const QString path = dir.filePath("run.gfx");
+    write(path, QByteArray(reinterpret_cast<const char*>(bytes.data()), static_cast<qsizetype>(bytes.size())));
+    MainWindow w;
+    w.document().open(path);
+    MovieView* view = w.view();
+    auto* on = [&] { for (auto* c : w.findChildren<QCheckBox*>()) if (c->text() == "Run scripts") return c; return static_cast<QCheckBox*>(nullptr); }();
+    CHECK(on && !view->running());
+    if (!on) return;
+    on->setChecked(true);
+    CHECK(view->running() && view->player());
+    QLineEdit* tell = nullptr;
+    for (auto* e : w.findChildren<QLineEdit*>()) if (e->placeholderText().startsWith("Tell the movie")) tell = e;
+    CHECK(tell);
+    auto say = [&](const QString& line) { tell->setText(line); emit tell->returnPressed(); return tell->text().isEmpty(); };
+    for (const char* line : {"createEmptyMovieClip('box', 5)", "box.beginFill(0xFF0000)", "box.moveTo(10, 10)", "box.lineTo(50, 10)", "box.lineTo(50, 50)", "box.lineTo(10, 50)", "box.endFill()"}) CHECK(say(line));
+    CHECK(!say("box.lineTo(10"));
+    for (auto* c : w.findChildren<QComboBox*>()) if (c->itemText(0).startsWith("What the game")) CHECK(c->count() == 1);  // this movie has no functions
+    CHECK(view->render({100, 100}).pixelColor(30, 30) == QColor(255, 0, 0) && view->render({100, 100}).pixelColor(70, 30) == QColor(0, 0, 255));
+    CHECK(say("box._x = 40") && view->render({100, 100}).pixelColor(70, 30) == QColor(255, 0, 0) && view->render({100, 100}).pixelColor(20, 30) == QColor(0, 0, 255));
+    CHECK(say("box._alpha = 0") && view->render({100, 100}).pixelColor(70, 30) == QColor(0, 0, 255));
+    CHECK(say("box._alpha = 100") && say("createEmptyMovieClip('hole', 6)"));
+    for (const char* line : {"hole.beginFill(0)", "hole.moveTo(60, 0)", "hole.lineTo(100, 0)", "hole.lineTo(100, 100)", "hole.lineTo(60, 100)", "hole.endFill()", "box.setMask(hole)"}) CHECK(say(line));
+    CHECK(view->render({100, 100}).pixelColor(55, 30) == QColor(0, 0, 255) && view->render({100, 100}).pixelColor(70, 30) == QColor(255, 0, 0));
+    CHECK(say("createTextField('title', 7, 0, 60, 100, 30)") && say("title.text = 'Hello'"));
+    const auto layers = view->layers();
+    CHECK(layers.size() == 3 && layers.back().what.contains("Hello") && layers.front().name == "box");
+    view->step();
+    CHECK(view->player()->frames_run() == 1);
+    on->setChecked(false);
+    CHECK(!view->running() && view->layers().empty() && view->render({100, 100}).pixelColor(70, 30) == QColor(0, 0, 255));
+    CHECK(!w.document().is_modified());
+}
+
 static void test_code() {
     GfxFile f = make_movie();
     f.tags = {{12, {7, 0}}, {1, {}}, {12, {0x96, 4, 0, 0, 'h', 'i', 0, 0x26, 0}}, {1, {}}, {0, {}}};
@@ -320,6 +370,14 @@ static void test_client(const QString& folder) {
         if (movies++ % 10 == 0) visit(w);
         if (w.document().is_modified()) { std::printf("changed by looking: %s\n", qPrintable(path)); ++failures; w.document().undo().setClean(); }
         if (bytes(gfx_write(w.document().movie())) != read(path)) { std::printf("not the same: %s\n", qPrintable(path)); ++failures; }
+        // With its scripts: it runs, and the movie stays as it is
+        w.view()->set_running(true);
+        for (int i = 0; i < 3; ++i) w.view()->step();
+        if (movies % 10 == 0) w.view()->render({200, 150});
+        for (const auto& line : w.view()->player() ? w.view()->player()->log() : std::vector<std::string>{"it does not run"})
+            if (line.find("stopped") != std::string::npos || line.find("unknown") != std::string::npos || line.find("not run") != std::string::npos) { std::printf("%s: %s\n", qPrintable(path), line.c_str()); ++failures; }
+        w.view()->set_running(false);
+        if (bytes(gfx_write(w.document().movie())) != read(path)) { std::printf("changed by running: %s\n", qPrintable(path)); ++failures; }
         texts += static_cast<int>(w.document().content().texts.size());
         for (const auto& i : w.document().content().images) {
             ++pictures;
@@ -343,6 +401,26 @@ static int draw(int argc, char** argv) {
     return 0;
 }
 
+// The same after a number of frames with their scripts, and what they said: --play OUT FRAMES MOVIE...
+static int play(int argc, char** argv) {
+    for (int i = 4; i < argc; ++i) {
+        Document d;
+        d.open(argv[i]);
+        MovieView view;
+        view.show_document(d, d.languages().empty() ? "" : d.languages().front(), false);
+        view.set_running(true);
+        // GFX_TELL: lines to tell it first, one after the other
+        for (const QByteArray& line : qgetenv("GFX_TELL").split('\n'))
+            if (view.player() && !line.isEmpty())
+                try { view.player()->run_line(line.toStdString()); } catch (const std::exception& e) { std::printf("  %s: %s\n", line.constData(), e.what()); }
+        for (int f = QByteArray(argv[3]).toInt(); f > 0 && view.running(); --f) view.step();
+        view.render({1000, 750}).save(QString("%1/%2.run.png").arg(argv[2], QFileInfo(argv[i]).completeBaseName()));
+        std::printf("%s: missing: %s\n", argv[i], qPrintable(view.missing().join(", ")));
+        if (view.player()) for (const auto& line : view.player()->log()) std::printf("  %s\n", line.substr(0, 160).c_str());
+    }
+    return 0;
+}
+
 int main(int argc, char** argv) {
     QTemporaryDir settings;
     QSettings::setDefaultFormat(QSettings::IniFormat);
@@ -351,6 +429,7 @@ int main(int argc, char** argv) {
     app.setOrganizationName("LU-Rebuilt");
     app.setApplicationName("GfxEditorTests");
     if (argc > 3 && QByteArray(argv[1]) == "--draw") return draw(argc, argv);
+    if (argc > 4 && QByteArray(argv[1]) == "--play") return play(argc, argv);
     if (argc > 3 && QByteArray(argv[1]) == "--window") {  // a picture of the window with a movie: --window OUT MOVIE [TAB [FIND]]
         MainWindow w;
         w.resize(1300, 800);
@@ -359,6 +438,14 @@ int main(int argc, char** argv) {
         auto* tree = w.findChildren<QTreeWidget*>().front();
         for (auto* t : w.findChildren<QTreeWidget*>()) if (t->headerItem()->text(0) == "Layer") tree = t;
         if (auto* top = tree->topLevelItem(0)) { top->setExpanded(true); tree->setCurrentItem(top->childCount() ? top->child(0) : top); }
+        if (const QByteArray tell = qgetenv("GFX_TELL"); !tell.isEmpty()) {  // with its scripts, told this
+            for (auto* c : w.findChildren<QCheckBox*>()) if (c->text() == "Run scripts") c->setChecked(true);
+            for (int i = 0; i < 10; ++i) w.view()->step();
+            for (auto* e : w.findChildren<QLineEdit*>())
+                if (e->placeholderText().startsWith("Tell the movie"))
+                    for (const QByteArray& line : tell.split('\n')) { e->setText(line); emit e->returnPressed(); }
+            for (int i = 0; i < 30; ++i) w.view()->step();
+        }
         if (argc > 4) w.findChild<QTabWidget*>()->setCurrentIndex(QByteArray(argv[4]).toInt());  // and a tab
         if (argc > 5) w.findChild<CodeView*>()->find(argv[5]);
         QApplication::processEvents();
@@ -369,6 +456,7 @@ int main(int argc, char** argv) {
     test_drawing();
     test_still_movie();
     test_stretched_and_shadow();
+    test_running();
     test_code();
     if (argc > 1) test_client(argv[1]);
     std::printf(failures ? "%d failed\n" : "all passed\n", failures);

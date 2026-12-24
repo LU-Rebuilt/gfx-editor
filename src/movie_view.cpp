@@ -175,11 +175,9 @@ Movie::Found Movie::character(uint16_t id) {
     if (const auto c = scene.characters.find(id); c != scene.characters.end()) return {this, &c->second, id};
     const auto import = scene.imports.find(id);
     if (import == scene.imports.end()) return {};
-    // "gfxfontlib.swf" is there as gfxfontlib.gfx.
     const QString url = QString::fromStdString(import->second.first).replace('\\', '/');
-    const QFileInfo named(QFileInfo(path_).absoluteDir().filePath(url));
-    Movie* other = library.load(named.path() + "/" + named.completeBaseName() + ".gfx");
-    if (!other) other = library.load(named.filePath());
+    Movie* other = nullptr;
+    for (const QString& path : Library::named(path_, url)) if (!other) other = library.load(path);
     if (!other) {
         if (!library.missing.contains(url)) library.missing << url;
         return {};
@@ -210,6 +208,22 @@ std::optional<QImage> Movie::picture(uint16_t id) {
         }
     }
     return pictures_[id] = out;
+}
+
+std::optional<QImage> Movie::file_picture(const std::string& file) {
+    if (const auto known = file_pictures_.find(file); known != file_pictures_.end()) return known->second;
+    std::string name = file;
+    if (name.starts_with("img://")) name = name.substr(6);
+    std::optional<QImage> out;
+    // From the movie's folder or one above it, up to res
+    for (QDir dir = QFileInfo(path_).absoluteDir(); !out && !name.empty();) {
+        for (const std::string& n : {name, "textures/" + name})
+            if (!out)
+                try { out = Document::image_beside(dir.filePath("x"), n); } catch (const std::exception&) {}
+        if (dir.dirName().compare("res", Qt::CaseInsensitive) == 0 || !dir.cdUp()) break;
+    }
+    if (!out && !name.empty() && !library.missing.contains(QString::fromStdString(name))) library.missing << QString::fromStdString(name);
+    return file_pictures_[file] = out;
 }
 
 const std::vector<std::map<uint16_t, GfxPlacement>>& Movie::frames(const GfxTimeline& timeline) {
@@ -259,27 +273,39 @@ Movie* Library::open(const Document& d) {
     return m.get();
 }
 
+QStringList Library::named(const QString& from, const QString& url) {
+    const QFileInfo file(QFileInfo(from).absoluteDir().filePath(QString(url).replace('\\', '/')));
+    return {file.path() + "/" + file.completeBaseName() + ".gfx", file.filePath()};
+}
+
+QString Library::find_movie(const QString& path) {
+    const QFileInfo wanted(path);
+    // Any case, and for the shared movies any folder above
+    for (QDir dir = wanted.absoluteDir();;) {
+        for (const QString& name : dir.entryList({"*.gfx", "*.swf"}, QDir::Files))
+            if (name.compare(wanted.fileName(), Qt::CaseInsensitive) == 0) return dir.filePath(name);
+        // Not above the folder of the open movie's client part
+        if (dir.dirName().compare("res", Qt::CaseInsensitive) == 0 || !dir.cdUp()) return {};
+    }
+}
+
+static QByteArray bytes_in(const QString& path) {
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+
 Movie* Library::load(const QString& path) {
     const QFileInfo wanted(path);
     const auto known = movies_.find(wanted.absoluteFilePath().toLower());
     if (known != movies_.end()) return known->second.get();
     auto& m = movies_[wanted.absoluteFilePath().toLower()];
-    // Any case, and for the shared movies any folder above
-    for (QDir dir = wanted.absoluteDir();;) {
-        for (const QString& name : dir.entryList({"*.gfx", "*.swf"}, QDir::Files)) {
-            if (name.compare(wanted.fileName(), Qt::CaseInsensitive) != 0) continue;
-            QFile file(dir.filePath(name));
-            if (!file.open(QIODevice::ReadOnly)) return nullptr;
-            const QByteArray data = file.readAll();
-            try {
-                m = std::make_unique<Movie>(*this, dir.filePath(name),
-                    gfx_scene(gfx_parse({reinterpret_cast<const uint8_t*>(data.constData()), static_cast<size_t>(data.size())})));
-            } catch (const std::exception&) {}
-            return m.get();
-        }
-        // Not above the folder of the open movie's client part
-        if (dir.dirName().compare("res", Qt::CaseInsensitive) == 0 || !dir.cdUp()) return nullptr;
-    }
+    const QString found = find_movie(path);
+    if (found.isEmpty()) return nullptr;
+    const QByteArray data = bytes_in(found);
+    try {
+        m = std::make_unique<Movie>(*this, found, gfx_scene(gfx_parse({reinterpret_cast<const uint8_t*>(data.constData()), static_cast<size_t>(data.size())})));
+    } catch (const std::exception&) {}
+    return m.get();
 }
 
 void Library::find_fonts() {
@@ -405,7 +431,7 @@ public:
         : painter_(&painter), library(l), scale(view_scale), hidden(hide) {}
 
     void draw(const Instance& i, const QTransform& outer, const GfxColorTransform& outer_color) {
-        if (!i.character) return;
+        if (!i.visible || (!i.character && !i.text && i.children.empty() && i.drawn.empty() && i.picture.empty())) return;
         const QTransform m = i.placement.matrix ? transform(*i.placement.matrix) * outer : outer;
         const GfxColorTransform c = combined(i.placement.color, outer_color);
         if (c.multiply[3] <= 0 && c.add[3] <= 0) return;
@@ -428,6 +454,12 @@ public:
                 p().setTransform({});
                 p().setClipPath(outline(child, m), Qt::IntersectClip);
                 clips.push_back(*child.placement.clip);
+            } else if (child.mask) {
+                p().save();
+                p().setTransform({});
+                p().setClipPath(outline(*child.mask, stage), Qt::IntersectClip);
+                draw(child, m, c);
+                p().restore();
             } else {
                 draw(child, m, c);
             }
@@ -446,8 +478,8 @@ public:
             if (hidden.count(path_)) {
             } else if (child.placement.clip) {
                 clips.emplace_back(*child.placement.clip, outline(child, m).contains(at));
-            } else if (child.character && std::all_of(clips.begin(), clips.end(), [](const auto& c) { return c.second; })) {
-                if (child.timeline || std::holds_alternative<GfxButton>(child.character->what)) {
+            } else if (child.visible && (child.character || !child.children.empty() || !child.drawn.empty()) && std::all_of(clips.begin(), clips.end(), [](const auto& c) { return c.second; })) {
+                if (child.timeline || !child.character || std::holds_alternative<GfxButton>(child.character->what)) {
                     const QTransform inside = child.placement.matrix ? transform(*child.placement.matrix) * m : m;
                     if (auto deeper = find(child, inside, at)) best = std::move(deeper);
                 } else if (outline(child, m).contains(at)) {
@@ -461,12 +493,22 @@ public:
 
     // The box around a thing in the coordinates of what it is placed in
     static QRectF bounds(const Instance& i, const QTransform& outer) {
-        if (!i.character) return {};
         const QTransform m = i.placement.matrix ? transform(*i.placement.matrix) * outer : outer;
+        if (i.text) return m.mapRect(text_box(*i.text));
+        if (!i.character) return inside(i, m);
         if (const auto* s = std::get_if<GfxShape>(&i.character->what)) return m.mapRect(rect_of(s->bounds));
         if (const auto* t = std::get_if<GfxStaticText>(&i.character->what)) return (transform(t->matrix) * m).mapRect(rect_of(t->bounds));
         if (const auto* t = std::get_if<GfxEditText>(&i.character->what)) return m.mapRect(text_box(*t));
         return inside(i, m);
+    }
+
+    QTransform stage;  // for masks, which stand anywhere
+
+    // How large a text gets, without drawing it
+    QSizeF measured(Movie& movie, const GfxEditText& t) {
+        QSizeF out;
+        edit_text(movie, t, {}, {}, &out);
+        return out;
     }
 
 private:
@@ -474,6 +516,7 @@ private:
 
     static QRectF inside(const Instance& i, const QTransform& m) {
         QRectF all;
+        for (const GfxShape& s : i.drawn) all |= m.mapRect(rect_of(s.bounds));
         for (const auto& [depth, child] : i.children)
             if (!child.placement.clip) all |= bounds(child, m);
         return all;
@@ -559,7 +602,15 @@ private:
         const auto mode = blend ? blend_mode(i.placement.blend) : QPainter::CompositionMode_SourceOver;
         const auto before = p().compositionMode();
         if (mode != QPainter::CompositionMode_SourceOver) p().setCompositionMode(mode);
-        if (const auto* s = std::get_if<GfxShape>(&i.character->what))
+        for (const GfxShape& s : i.drawn) drawn(i, s, m, c);
+        if (!i.picture.empty() && i.movie)
+            if (const auto image = i.movie->file_picture(i.picture)) {
+                p().setTransform(m);
+                p().drawImage(QPointF(0, 0), tinted(*image, c));
+            }
+        if (i.text) edit_text(*i.movie, *i.text, m, c);
+        else if (!i.character) children(i, m, c);
+        else if (const auto* s = std::get_if<GfxShape>(&i.character->what))
             nine_ ? shape_in_nine(*i.movie, *s, i.placement.ratio.value_or(0), m, c) : shape(*i.movie, *s, i.placement.ratio.value_or(0), m, c);
         else if (const auto* t = std::get_if<GfxStaticText>(&i.character->what)) static_text(*i.movie, *t, m, c);
         else if (const auto* e = std::get_if<GfxEditText>(&i.character->what)) edit_text(*i.movie, *e, m, c);
@@ -576,9 +627,18 @@ private:
     // A clip's shape on the page
     QPainterPath outline(const Instance& i, const QTransform& outer) {
         QPainterPath out;
-        if (!i.character) return out;
         const QTransform m = i.placement.matrix ? transform(*i.placement.matrix) * outer : outer;
-        if (const auto* s = std::get_if<GfxShape>(&i.character->what)) {
+        for (const GfxShape& s : i.drawn)
+            for (const GfxLayer& l : s.layers)
+                if (l.fill >= 0) out.addPath(m.map(outline_path(l.outlines)));
+        if (i.text) {
+            QPainterPath box;
+            box.addRect(text_box(*i.text));
+            return m.map(box);
+        }
+        if (!i.character) {
+            for (const auto& [depth, child] : i.children) out.addPath(outline(child, m));
+        } else if (const auto* s = std::get_if<GfxShape>(&i.character->what)) {
             for (const GfxLayer& l : s->layers)
                 if (l.fill >= 0) out.addPath(m.map(layer_path(*i.movie, *s, l, i.placement.ratio.value_or(0))));
         } else if (const auto* t = std::get_if<GfxEditText>(&i.character->what)) {
@@ -599,10 +659,28 @@ private:
         return s.morph && ratio > 0 ? outline_path(l.outlines, &l.end, ratio) : movie.path(l);
     }
 
-    void shape(Movie& movie, const GfxShape& s, double ratio, const QTransform& m, const GfxColorTransform& c) {
+    // What a script drew. Its pictures are files, and its outlines need not be closed.
+    void drawn(const Instance& i, const GfxShape& s, const QTransform& m, const GfxColorTransform& c) {
+        for (const GfxLayer& l : s.layers) {
+            const QPainterPath path = outline_path(l.outlines);
+            if (l.fill < 0 || l.fill >= static_cast<int>(s.fills.size()) || s.fills[static_cast<size_t>(l.fill)].kind != GfxFill::Kind::Bitmap) continue;
+            const GfxFill& f = s.fills[static_cast<size_t>(l.fill)];
+            const auto image = f.bitmap < i.pictures.size() && i.movie ? i.movie->file_picture(i.pictures[f.bitmap]) : std::nullopt;
+            if (!image) continue;
+            p().setTransform(m);
+            QBrush brush(tinted(*image, c));
+            brush.setTransform(transform(f.matrix));
+            p().fillPath(path, brush);
+        }
+        if (!i.movie) return;
+        GfxShape rest = s;
+        std::erase_if(rest.layers, [&](const GfxLayer& l) { return l.fill >= 0 && s.fills[static_cast<size_t>(l.fill)].kind == GfxFill::Kind::Bitmap; });
+        shape(*i.movie, rest, 0, m, c, false);
+    }
+    void shape(Movie& movie, const GfxShape& s, double ratio, const QTransform& m, const GfxColorTransform& c, bool kept = true) {
         p().setTransform(m);
         for (const GfxLayer& l : s.layers) {
-            const QPainterPath path = layer_path(movie, s, l, ratio);
+            const QPainterPath path = kept ? layer_path(movie, s, l, ratio) : outline_path(l.outlines);
             if (l.fill >= 0 && l.fill < static_cast<int>(s.fills.size())) {
                 const auto at = static_cast<size_t>(l.fill);
                 fill(movie, s.morph && ratio > 0 ? mix(s.fills[at], s.end_fills[at], ratio) : s.fills[at], path, c);
@@ -685,11 +763,11 @@ private:
     struct Letter { QChar c; const GfxFont* font; int glyph; double size, advance; QColor color; };
 
     // Laid out here: the game's own line breaks and spacing can differ a little.
-    void edit_text(Movie& movie, const GfxEditText& t, const QTransform& m, const GfxColorTransform& c) {
+    void edit_text(Movie& movie, const GfxEditText& t, const QTransform& m, const GfxColorTransform& c, QSizeF* only_measure = nullptr) {
         const QRectF box = text_box(t);
         p().save();
         p().setTransform(m);
-        if (t.flags & GfxEditText::Border) {
+        if ((t.flags & GfxEditText::Border) && !only_measure) {
             p().setPen(QPen(color({0, 0, 0, 255}, c), 0));
             p().setBrush(color({255, 255, 255, 255}, c));
             p().drawRect(box);
@@ -748,6 +826,11 @@ private:
                     if (l.font) font = l.font;
                 }
                 const double ascent = (font && font->ascent > 0 ? font->ascent : 0.9) * size, descent = (font && font->ascent > 0 ? font->descent : 0.2) * size;
+                if (only_measure) {
+                    *only_measure = {std::max(only_measure->width(), total), y - box.top() - 2 + ascent + descent};
+                    y += ascent + descent + layout.leading / 20.0;
+                    continue;
+                }
                 double x = left + indent;
                 if (par.align & Qt::AlignHCenter) x = (left + right - total) / 2;
                 else if (par.align & Qt::AlignRight) x = right - total;
@@ -848,12 +931,142 @@ private:
 
 MovieView::MovieView(QWidget* parent) : QWidget(parent), library_(std::make_unique<Library>()) {
     setMinimumSize(320, 240);
-    connect(&timer_, &QTimer::timeout, this, [this] {
-        root_.advance();
-        frame_ = root_.frame;
-        emit frame_changed(static_cast<int>(frame_));
-        update();
-    });
+    setMouseTracking(true);
+    connect(&timer_, &QTimer::timeout, this, &MovieView::step);
+}
+
+void MovieView::step() {
+    if (player_) {
+        player_->advance();
+        return refresh();
+    }
+    root_.advance();
+    frame_ = root_.frame;
+    emit frame_changed(static_cast<int>(frame_));
+    update();
+}
+
+void MovieView::refresh() {
+    if (!player_) return;
+    root_ = seen(player_->root());
+    frame_ = root_.frame;
+    if (player_->log().size() != said_) {
+        said_ = player_->log().size();
+        emit script_log();
+    }
+    emit frame_changed(static_cast<int>(frame_));
+    update();
+}
+
+void MovieView::set_running(bool on) {
+    player_.reset();
+    said_ = 0;
+    marked_.reset();
+    if (!on || !movie_ || !document_) {
+        restart();
+        emit frame_changed(0);
+        return update();
+    }
+    sprite_.reset();
+    GfxHost host;
+    host.load = [this](const std::string& name, const std::string& from) -> std::optional<GfxHost::File> {
+        for (const QString& path : Library::named(QString::fromStdString(from), QString::fromStdString(name))) {
+            const QString found = Library::find_movie(path);
+            if (found.isEmpty()) continue;
+            const QByteArray data = bytes_in(found);
+            return GfxHost::File{found.toStdString(), {data.begin(), data.end()}};
+        }
+        return std::nullopt;
+    };
+    host.call = [this](const std::string& name, const std::vector<GfxValue>& arguments) { return answer(name, arguments); };
+    host.measure = [this](const GfxNode& node) { return text_size(node); };
+    player_ = std::make_unique<GfxPlayer>(std::move(host));
+    if (!player_->open(movie_->path_.toStdString(), document_->movie())) {
+        player_.reset();
+        return restart();
+    }
+    timer_.setInterval(player_->frames_per_second() > 0 ? std::max(10, static_cast<int>(1000 / player_->frames_per_second())) : 33);
+    refresh();
+}
+
+// What the game would say. Without it only its texts are known.
+GfxValue MovieView::answer(const std::string& name, const std::vector<GfxValue>& arguments) {
+    if (name != "callService" || arguments.size() < 2 || !player_ || !document_) return {};
+    const std::string& service = arguments[0].text;
+    if (service != "GetLocalizedString" && service != "GetLocalizedStringWithParams") return {};
+    const std::string id = player_->member(arguments[1], "string").text;
+    return player_->object({{"string", document_->phrase(id, library_->language).value_or(id)}});
+}
+
+// A text field as it is now
+static GfxEditText field_now(const GfxNode& n) {
+    GfxEditText f = *n.field();
+    if (!n.text) return f;
+    const GfxTextState& t = *n.text;
+    auto flag = [&](uint16_t bit, bool on) { f.flags = static_cast<uint16_t>(on ? f.flags | bit : f.flags & ~bit); };
+    f.text = t.text;
+    flag(GfxEditText::Html, t.html);
+    if (t.multiline) flag(GfxEditText::Multiline, *t.multiline);
+    if (t.word_wrap) flag(GfxEditText::WordWrap, *t.word_wrap);
+    if (t.color) f.color = *t.color;
+    if (t.size) f.height = static_cast<uint16_t>(std::clamp(*t.size, 0.0, 3000.0) * 20);
+    if (t.align) {
+        if (!f.layout) f.layout.emplace();
+        f.layout->align = *t.align == "right" ? 1 : *t.align == "center" ? 2 : *t.align == "justify" ? 3 : 0;
+    }
+    return f;
+}
+
+std::pair<double, double> MovieView::text_size(const GfxNode& node) {
+    Movie* m = node.movie ? library_->load(QString::fromStdString(node.movie->path)) : nullptr;
+    if (!m || !node.field()) return {0, 0};
+    QImage none(1, 1, QImage::Format_ARGB32_Premultiplied);
+    QPainter p(&none);
+    const QSizeF s = Artist(p, *library_, 1, hidden_).measured(*m, field_now(node));
+    return {s.width(), s.height()};
+}
+
+// The player's thing as something to draw
+Instance MovieView::seen(const GfxNode& n) {
+    Instance out;
+    out.movie = n.movie ? library_->load(QString::fromStdString(n.movie->path)) : nullptr;
+    if (!out.movie) out.movie = movie_;
+    out.id = n.id;
+    out.frame = n.frame;
+    out.visible = n.visible && !n.is_mask;
+    out.placement = n.placement;
+    out.placement.matrix = n.matrix();
+    out.placement.color = n.color;
+    out.placement.name = n.name;
+    if (n.whole) {
+        out.timeline = &out.movie->scene.root;
+    } else if (n.character) {
+        const auto c = out.movie->scene.characters.find(n.id);
+        if (c != out.movie->scene.characters.end()) out.character = &c->second;
+        if (out.character) out.timeline = std::get_if<GfxTimeline>(&out.character->what);
+    }
+    if (n.field() && (n.text || n.made_field)) {
+        out.text = field_now(n);
+        const GfxBox b = player_->text_box(n);
+        out.text->bounds = {static_cast<int32_t>(b.x0 * 20), static_cast<int32_t>(b.x1 * 20), static_cast<int32_t>(b.y0 * 20), static_cast<int32_t>(b.y1 * 20)};
+    }
+    out.drawn = n.drawn;
+    out.pictures = n.pictures;
+    out.picture = n.picture;
+    if (const auto* b = out.character ? std::get_if<GfxButton>(&out.character->what) : nullptr) {
+        int at = 0;
+        for (const auto& part : b->parts)
+            if (n.button == 2 ? part.down : n.button == 1 ? part.over : part.up) out.children.emplace(part.placement.depth * 100 + at++, make_instance(*out.movie, part.placement));
+    }
+    constexpr int kTimeline = 16384;  // so that depths are the same with and without scripts
+    for (const auto& [depth, child] : n.children) out.children.emplace(depth + kTimeline, seen(*child));
+    if (n.mask) {
+        out.mask = std::make_shared<Instance>(seen(*n.mask));
+        QTransform m = transform(n.mask->matrix());
+        for (const GfxNode* up = n.mask->parent; up; up = up->parent) m *= transform(up->matrix());
+        out.mask->placement.matrix = GfxMatrix{m.m11(), m.m12(), m.m21(), m.m22(), m.dx(), m.dy()};
+    }
+    return out;
 }
 
 void MovieView::show_document(const Document& document, const std::string& language, bool keep_frame) {
@@ -861,15 +1074,20 @@ void MovieView::show_document(const Document& document, const std::string& langu
     if (!keep_frame) hidden_.clear();
     marked_.reset();
     root_ = {};
+    const bool was_running = keep_frame && player_;
+    player_.reset();
+    document_ = document.is_open() ? &document : nullptr;
     library_ = std::make_unique<Library>();
     library_->language = language;
     movie_ = document.is_open() ? library_->open(document) : nullptr;
     if (!keep_frame) sprite_.reset();
+    if (was_running) return set_running(true);
     restart();
     set_frame(frame);
 }
 
 void MovieView::show_sprite(std::optional<uint16_t> id) {
+    player_.reset();
     sprite_ = id;
     hidden_.clear();
     marked_.reset();
@@ -898,7 +1116,7 @@ void MovieView::restart() {
 size_t MovieView::frame_count() const { return root_.timeline ? std::max<size_t>(1, root_.timeline->frames.size()) : 1; }
 
 void MovieView::set_frame(size_t frame) {
-    if (!movie_) return update();
+    if (!movie_ || player_) return update();  // scripts decide where it goes
     frame = std::min(frame, frame_count() - 1);
     if (frame < frame_) restart();
     // As the game gets there, so that everything inside is at its own frame. Without the stops of
@@ -941,7 +1159,9 @@ void MovieView::draw(QPainter& p, QSizeF room) {
         p.fillRect(m.mapRect(stage), QColor(b[0], b[1], b[2]));
         p.setClipRect(m.mapRect(stage));
     }
-    Artist(p, *library_, m.m11(), hidden_).children(root_, m, {});
+    Artist artist(p, *library_, m.m11(), hidden_);
+    artist.stage = m;
+    artist.children(root_, m, {});
 }
 
 std::vector<MovieView::Layer> MovieView::layers() const {
@@ -952,9 +1172,9 @@ std::vector<MovieView::Layer> MovieView::layers() const {
             l.depth = depth;
             l.name = QString::fromStdString(child.placement.name);
             l.mask = child.placement.clip.has_value();
-            if (!child.character) {
-                l.what = "Missing";
-            } else if (const auto* t = std::get_if<GfxEditText>(&child.character->what)) {
+            if (!child.character && !child.text) {
+                l.what = player_ ? child.timeline ? "Loaded movie" : "Made by a script" : "Missing";
+            } else if (const auto* t = child.text ? &*child.text : std::get_if<GfxEditText>(&child.character->what)) {
                 QString text = QString::fromStdString(library_->document ? library_->document->resolved(t->text.value_or(""), library_->language) : t->text.value_or(""));
                 text = text.remove(QRegularExpression("<[^>]*>")).simplified();
                 l.what = "Text" + (text.isEmpty() ? QString() : " \"" + (text.size() > 40 ? text.left(40) + "…" : text) + "\"");
@@ -991,7 +1211,24 @@ std::optional<LayerPath> MovieView::layer_at(QPointF at, QSizeF room) {
     return Artist(p, *library_, m.m11(), hidden_).find(root_, m, at);
 }
 
+void MovieView::mouseMoveEvent(QMouseEvent* event) {
+    if (!player_ || !movie_) return;
+    const QPointF at = stage_transform(size()).inverted().map(event->position());
+    player_->mouse_move(at.x(), at.y());
+    refresh();
+}
+
+void MovieView::mouseReleaseEvent(QMouseEvent* event) {
+    if (!player_ || event->button() != Qt::LeftButton) return;
+    player_->mouse_button(false);
+    refresh();
+}
+
 void MovieView::mousePressEvent(QMouseEvent* event) {
+    if (player_ && event->button() == Qt::LeftButton) {
+        player_->mouse_button(true);
+        return refresh();
+    }
     if (event->button() == Qt::LeftButton) emit layer_clicked(layer_at(event->position(), size()).value_or(LayerPath{}));
 }
 

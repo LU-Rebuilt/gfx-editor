@@ -8,7 +8,9 @@ them and changes the texts, pictures and names in them.
 ## What it does
 
 - **Movie** — The frames as the game draws them before any script runs, with its fonts, texts, shadows,
-  glows and stretched boxes. Scripts are not run, so a screen that its script fills looks empty, and one with
+  glows and stretched boxes. *Run scripts* runs the movie as the game does, with its buttons under the mouse.
+  What it asks the game is listed, and a line below tells it what the game would say, for example
+  `title.text = "Hello"`. Without scripts a screen that its script fills looks empty, and one with
   several states shows them on top of each other: the list beside it hides what is in the way. Click on
   something in the picture to find it in the list. Line breaks can differ a little from the game's
 - **Texts** — Every text field with its text, font size, color and alignment. Much of the interface's

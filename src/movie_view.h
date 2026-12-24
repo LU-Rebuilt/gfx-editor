@@ -1,11 +1,13 @@
 #pragma once
 // movie_view.h — draws a movie's frames.
 //
-// Timelines run as in the game, scripts do not: except that a frame whose only action is stop()
-// stops there. So a screen that its script fills or arranges looks as it does before that.
+// Timelines run as in the game. Scripts run after set_running(true), in a GfxPlayer, and the mouse
+// goes to the movie then; before that only a frame whose only action is stop() stops there. A script
+// that waits for the game gets no answer, except for the texts of locale.xml.
 // Shadows and glows are drawn; blurs of things themselves, which 1.10.64 does not have, are not.
 
 #include "document.h"
+#include "scaleform/gfx/gfx_player.h"
 #include "scaleform/gfx/gfx_scene.h"
 
 #include <QHash>
@@ -31,6 +33,7 @@ public:
     struct Found { Movie* movie = nullptr; const lu::assets::GfxCharacter* character = nullptr; uint16_t id = 0; };
     Found character(uint16_t id);                     // here, or in the movie it is imported from
     std::optional<QImage> picture(uint16_t id);       // of a bitmap character, in its size in the movie's units
+    std::optional<QImage> file_picture(const std::string& file);  // beside the movie, or by its path from res
     const std::vector<std::map<uint16_t, lu::assets::GfxPlacement>>& frames(const lu::assets::GfxTimeline& timeline);
     const QPainterPath& path(const lu::assets::GfxLayer& layer);
 
@@ -43,6 +46,7 @@ private:
     std::map<const lu::assets::GfxTimeline*, std::vector<std::map<uint16_t, lu::assets::GfxPlacement>>> frames_;
     std::map<const lu::assets::GfxLayer*, QPainterPath> paths_;
     std::map<uint16_t, std::optional<QImage>> pictures_;
+    std::map<std::string, std::optional<QImage>> file_pictures_;
 };
 
 // The open movie and all it imports from.
@@ -51,6 +55,10 @@ public:
     // The open one, from the document rather than from the disk.
     Movie* open(const Document& document);
     Movie* load(const QString& path);  // nullptr if it cannot be read
+    // The file of a movie, whatever its case, there or for the shared ones in a folder above; or empty
+    static QString find_movie(const QString& path);
+    // The path of a movie that another one names: "gfxfontlib.swf" is there as gfxfontlib.gfx
+    static QStringList named(const QString& from, const QString& url);
     // A font with outlines: the character's own, or by its name in any loaded movie.
     struct Font { const lu::assets::GfxFont* outlines = nullptr; const lu::assets::GfxFont* own = nullptr; };
     Font font(Movie& movie, uint16_t id);
@@ -81,6 +89,14 @@ struct Instance {
     size_t frame = 0;
     bool stopped = false;
     std::map<int, Instance> children;  // by depth
+
+    // Only while scripts run
+    bool visible = true;
+    std::optional<lu::assets::GfxEditText> text;    // in place of the character's
+    std::vector<lu::assets::GfxShape> drawn;        // below the children
+    std::vector<std::string> pictures;              // of the fills in it
+    std::string picture;                            // a file shown here
+    std::shared_ptr<Instance> mask;                 // its matrix is from the stage
 
     void go_to(size_t frame);
     void advance();
@@ -127,6 +143,13 @@ public:
     const QStringList& missing() const { return library_->missing; }
     QImage render(QSize size);  // what is shown now, on the movie's background
 
+    // Run the scripts, from the start. Off: back to the first frame, without them.
+    void set_running(bool on);
+    bool running() const { return player_ != nullptr; }
+    lu::assets::GfxPlayer* player() { return player_.get(); }
+    void step();                // one frame, with or without scripts
+    void refresh();             // after something was told to the player
+
     // What is on the screen now, from the bottom up
     struct Layer {
         int depth = 0;
@@ -143,19 +166,28 @@ public:
 signals:
     void frame_changed(int frame);
     void layer_clicked(const std::vector<int>& path);  // empty: nothing there
+    void script_log();  // the player has something new to say
 
 protected:
     void paintEvent(QPaintEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
 
 private:
     void restart();
+    Instance seen(const lu::assets::GfxNode& node);
+    std::pair<double, double> text_size(const lu::assets::GfxNode& node);
+    lu::assets::GfxValue answer(const std::string& name, const std::vector<lu::assets::GfxValue>& arguments);
     void draw(QPainter& p, QSizeF room);
     QTransform stage_transform(QSizeF room) const;
     std::unique_ptr<Library> library_;
     Movie* movie_ = nullptr;
     std::optional<uint16_t> sprite_;
     Instance root_;
+    const Document* document_ = nullptr;
+    std::unique_ptr<lu::assets::GfxPlayer> player_;
+    size_t said_ = 0;  // lines of its log that were reported
     size_t frame_ = 0;
     std::set<LayerPath> hidden_;
     std::optional<LayerPath> marked_;
