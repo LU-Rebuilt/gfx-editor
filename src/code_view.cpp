@@ -22,7 +22,10 @@ namespace {
 
 class Colors : public QSyntaxHighlighter {
 public:
-    explicit Colors(QTextDocument* d, bool dark) : QSyntaxHighlighter(d) {
+    explicit Colors(QTextDocument* d, bool dark) : QSyntaxHighlighter(d) { set(dark); }
+
+    void set(bool dark) {
+        rules_.clear();
         auto add = [this](const QString& pattern, const QColor& color, bool bold = false) {
             QTextCharFormat f;
             f.setForeground(color);
@@ -50,6 +53,8 @@ private:
     std::vector<std::pair<QRegularExpression, QTextCharFormat>> rules_;
 };
 
+bool is_dark(const QWidget* w) { return w->palette().color(QPalette::Base).lightness() < 128; }
+
 QString joined(const std::vector<std::string>& lines) {
     std::string all;
     for (const auto& l : lines) all += l + "\n";
@@ -57,6 +62,15 @@ QString joined(const std::vector<std::string>& lines) {
 }
 
 } // namespace
+
+void CodeView::changeEvent(QEvent* event) {
+    QWidget::changeEvent(event);
+    if (event->type() != QEvent::PaletteChange || !text_) return;
+    for (auto* highlighter : text_->document()->findChildren<QSyntaxHighlighter*>()) {
+        static_cast<Colors*>(highlighter)->set(is_dark(this));  // the only one there is
+        highlighter->rehighlight();
+    }
+}
 
 CodeView::CodeView(Document& document, QWidget* parent) : QWidget(parent), document_(document) {
     find_ = new QLineEdit;
@@ -75,7 +89,7 @@ CodeView::CodeView(Document& document, QWidget* parent) : QWidget(parent), docum
     text_->setReadOnly(true);
     text_->setLineWrapMode(QPlainTextEdit::NoWrap);
     text_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
-    new Colors(text_->document(), palette().color(QPalette::Base).lightness() < 128);
+    new Colors(text_->document(), is_dark(this));
     auto* split = new QSplitter;
     split->addWidget(list_);
     split->addWidget(text_);

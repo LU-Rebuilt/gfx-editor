@@ -16,6 +16,12 @@ FetchContent_MakeAvailable(lu_assets)
 
 find_package(Qt6 REQUIRED COMPONENTS Widgets)
 
+FetchContent_Declare(tool_common
+    GIT_REPOSITORY https://github.com/LU-Rebuilt/tool-common.git
+    GIT_TAG main
+)
+FetchContent_MakeAvailable(tool_common)
+
 add_executable(gfx_editor
     src/main.cpp
     src/main_window.cpp src/main_window.h
@@ -23,7 +29,7 @@ add_executable(gfx_editor
     src/movie_view.cpp src/movie_view.h
     src/code_view.cpp src/code_view.h
 )
-target_link_libraries(gfx_editor PRIVATE lu_assets Qt6::Widgets)
+target_link_libraries(gfx_editor PRIVATE qt_common lu_assets Qt6::Widgets)
 target_include_directories(gfx_editor PRIVATE src)
 
 # Tests (off where this is a dependency)

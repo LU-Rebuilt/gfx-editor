@@ -26,6 +26,7 @@ public:
 
 protected:
     void showEvent(QShowEvent* event) override;
+    void changeEvent(QEvent* event) override;
 
 private:
     struct Script { QString title, source, actions; };
@@ -42,7 +43,7 @@ private:
     QLineEdit* find_;
     QComboBox* kind_;
     QListWidget* list_;
-    QPlainTextEdit* text_;
+    QPlainTextEdit* text_ = nullptr;
     QLabel* note_;
 };
 
