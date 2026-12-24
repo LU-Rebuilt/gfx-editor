@@ -1,6 +1,7 @@
 // Tests on a movie made here. With a path to a client's res/ui folder, also opens every movie
 // there, visits every row and checks that nothing changes.
 #include "main_window.h"
+#include "sample_game.h"
 
 #include "microsoft/dds/dds_pixels.h"
 #include "scaleform/gfx/gfx_reader.h"
@@ -375,7 +376,7 @@ static void test_client(const QString& folder) {
         for (int i = 0; i < 3; ++i) w.view()->step();
         if (movies % 10 == 0) w.view()->render({200, 150});
         for (const auto& line : w.view()->player() ? w.view()->player()->log() : std::vector<std::string>{"it does not run"})
-            if (line.find("stopped") != std::string::npos || line.find("unknown") != std::string::npos || line.find("not run") != std::string::npos) { std::printf("%s: %s\n", qPrintable(path), line.c_str()); ++failures; }
+            if (line.find("stopped") != std::string::npos || line.find("255 calls") != std::string::npos || line.find("unknown") != std::string::npos || line.find("not run") != std::string::npos) { std::printf("%s: %s\n", qPrintable(path), line.c_str()); ++failures; }
         w.view()->set_running(false);
         if (bytes(gfx_write(w.document().movie())) != read(path)) { std::printf("changed by running: %s\n", qPrintable(path)); ++failures; }
         texts += static_cast<int>(w.document().content().texts.size());
@@ -385,6 +386,32 @@ static void test_client(const QString& folder) {
         }
     }
     std::printf("%d movies, %d texts, %d pictures (%d not there)\n", movies, texts, pictures, missing);
+
+    // The game's whole interface, with its windows and a backpack
+    const QString hud = QDir(folder).filePath("ingame/hud.gfx");
+    if (!QFile::exists(hud)) return;
+    w.open_path(hud);
+    MovieView* view = w.view();
+    view->set_running(true);
+    CHECK(view->game_states().contains("gameplay") && view->game_states().size() > 20);
+    for (int i = 0; i < 40; ++i) view->step();
+    CHECK(view->messages().size() > 100);
+    GfxPlayer* player = view->player();
+    CHECK(player->text_of(player->get("staticLayer.StatusBarMC.mcStatusBar.txtName.text")) == "Builder");
+    CHECK(player->text_of(player->get("windowLayer.BackpackMC._visible")) == "false");  // until it is wanted
+    player->run_line("_global.sendUIMessage('ToggleBackpack', {visible: true, tabName: 'my_stuff'})");
+    for (int i = 0; i < 60; ++i) view->step();
+    int items = 0;
+    const GfxValue grid = player->get("windowLayer.BackpackMC.inventoryWindow.my_stuff_itemContainer.container.grid");
+    for (const std::string& name : player->members(grid))
+        if (const GfxValue slot = player->member(grid, name); name.starts_with("slot") && player->text_of(player->member(slot, "_visible")) == "true") ++items;
+    CHECK(player->text_of(player->get("windowLayer.BackpackMC._visible")) == "true");
+    std::printf("%zu messages, %d items in the backpack\n", view->messages().size(), items);
+    CHECK(items == 13);
+    view->set_game_state("vendor");
+    for (int i = 0; i < 20; ++i) view->step();
+    CHECK(view->running() && view->player()->text_of(view->player()->get("windowLayer.VendorWindowMC")) != "undefined");
+    view->set_running(false);
 }
 
 // Pictures of some movies: gfx_editor_tests --draw OUT MOVIE...
@@ -408,6 +435,7 @@ static int play(int argc, char** argv) {
         d.open(argv[i]);
         MovieView view;
         view.show_document(d, d.languages().empty() ? "" : d.languages().front(), false);
+        view.set_game(std::make_shared<SampleGame>());
         view.set_running(true);
         for (int f = 0; f < 10; ++f) view.step();
         // GFX_TELL: lines to tell it, one after the other
@@ -415,6 +443,18 @@ static int play(int argc, char** argv) {
             if (view.player() && !line.isEmpty())
                 try { view.player()->run_line(line.toStdString()); } catch (const std::exception& e) { std::printf("  %s: %s\n", line.constData(), e.what()); }
         for (int f = QByteArray(argv[3]).toInt(); f > 0 && view.running(); --f) view.step();
+        // GFX_TREE: a thing whose inside is listed
+        if (const QByteArray of = qgetenv("GFX_TREE"); view.player() && !of.isEmpty()) {
+            const auto list = [&](const auto& self, const GfxNode& n, int d) -> void {
+                std::printf("%*s%s @%d id %d frame %zu  %.1f,%.1f  x%.2f,%.2f%s%s%s%s%s\n", d * 2, "", n.name.c_str(), n.depth, n.id, n.frame + 1, n.x, n.y, n.x_scale, n.y_scale, n.visible ? "" : " hidden",
+                            n.is_mask ? " is a mask" : "", n.mask ? " masked" : "", n.placement.clip ? " clips" : "", (n.picture.empty() ? n.pictures.empty() ? std::string() : " fills with " + n.pictures[0] : " picture " + n.picture).c_str());
+                for (const auto& [depth, c] : n.children) self(self, *c, d + 1);
+            };
+            const GfxNode* at = &view.player()->root();
+            for (const QByteArray& part : of.split('.'))
+                for (const auto& [depth, c] : at->children) if (c->name == part.toStdString()) { at = c.get(); break; }
+            list(list, *at, 1);
+        }
         view.render({1000, 750}).save(QString("%1/%2.run.png").arg(argv[2], QFileInfo(argv[i]).completeBaseName()));
         std::printf("%s: missing: %s\n", argv[i], qPrintable(view.missing().join(", ")));
         if (view.player()) for (const auto& line : view.player()->log()) std::printf("  %s\n", line.substr(0, 160).c_str());

@@ -37,6 +37,12 @@ SampleGame::SampleGame() {
     if (f.open(QIODevice::ReadOnly)) data_ = QJsonDocument::fromJson(f.readAll()).object();
 }
 
+std::vector<std::pair<std::string, GfxValue>> SampleGame::messages(GfxPlayer& player) const {
+    std::vector<std::pair<std::string, GfxValue>> out;
+    for (const QJsonValue& m : data_["messages"].toArray()) out.emplace_back(m[0].toString().toStdString(), value(player, m[1]));
+    return out;
+}
+
 QJsonObject SampleGame::item(int template_id, const Phrase& phrase) const {
     const QJsonArray all = data_["inventory"].toObject()["items"].toArray();
     for (qsizetype i = 0; i < all.size(); ++i) {
@@ -62,10 +68,10 @@ GfxValue SampleGame::answer(GfxPlayer& player, const std::string& name, const st
     if (service == "GetLocalizedString" || service == "GetLocalizedStringWithParams") {
         const std::string id = player.member(asked, "string").text;
         std::string text = phrase(id).value_or(id);
-        // "{name}" in the text stands for a parameter
+        // "%(name)" in the text stands for a parameter
         const GfxValue given = player.member(asked, "params");
         for (const std::string& key : player.members(given)) {
-            const std::string mark = "{" + key + "}", with = player.text_of(player.member(given, key));
+            const std::string mark = "%(" + key + ")", with = player.text_of(player.member(given, key));
             for (size_t i = 0; (i = text.find(mark, i)) != std::string::npos; i += with.size()) text.replace(i, mark.size(), with);
         }
         return player.object({{"string", text}});

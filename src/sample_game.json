@@ -50,6 +50,13 @@
     "CheckUseRequirements": {"bCanUse": true},
     "IsCharacter": {"isChar": true}
   },
+  "messages": [
+    ["PlayerAddedToWorld", {}],
+    ["SetLevel", {"level": 12, "maxLevel": 45, "uscoreForCurrLevel": 5000, "uscoreForNextLevel": 6200, "LegoScore": 5400}],
+    ["SetHealth", {"health": 5, "maxHealth": 6}],
+    ["SetArmor", {"armor": 3, "maxArmor": 8}],
+    ["SetImagination", {"imagination": 6, "maxImagination": 8}]
+  ],
   "inventory": {
     "size": 24,
     "items": [

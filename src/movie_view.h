@@ -7,7 +7,6 @@
 // Shadows and glows are drawn; blurs of things themselves, which 1.10.64 does not have, are not.
 
 #include "document.h"
-#include "sample_game.h"
 #include "scaleform/gfx/gfx_player.h"
 #include "scaleform/gfx/gfx_scene.h"
 
@@ -17,6 +16,7 @@
 #include <QSet>
 #include <QTimer>
 #include <QWidget>
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -65,6 +65,7 @@ public:
     Font font(Movie& movie, uint16_t id);
     const lu::assets::GfxFont* font(const QString& name, bool bold);
     static int glyph(const lu::assets::GfxFont& font, char16_t code);  // -1: none
+    std::optional<QImage> exported_picture(const std::string& name);  // of any loaded movie, by the name it gives it
     const QPainterPath& glyph_path(const lu::assets::GfxFont& font, int index);
 
     QStringList missing;  // what could not be found or read
@@ -78,6 +79,19 @@ private:
     bool fonts_known_ = false;
     std::map<std::pair<const lu::assets::GfxFont*, int>, QPainterPath> glyphs_;
     std::map<const lu::assets::GfxFont*, std::map<char16_t, int>> codes_;
+};
+
+// Who answers what a running movie asks the game.
+class Game {
+public:
+    virtual ~Game() = default;
+    // phrase: a text of locale.xml by its ID
+    using Phrase = std::function<std::optional<std::string>(const std::string& id)>;
+    // name: "callService", "callGameObjectService" and so on, as the movies ask. Undefined: no answer
+    virtual lu::assets::GfxValue answer(lu::assets::GfxPlayer& player, const std::string& name, const std::vector<lu::assets::GfxValue>& arguments, const Phrase& phrase) = 0;
+    // What the game tells the windows by itself at the start: messages and their arguments
+    virtual std::vector<std::pair<std::string, lu::assets::GfxValue>> messages(lu::assets::GfxPlayer& player) const = 0;
+    std::string state = "gameplay";  // which windows are there: see hud.xml
 };
 
 // Something placed in a movie, with the frame it is at.
@@ -145,12 +159,14 @@ public:
     QImage render(QSize size);  // what is shown now, on the movie's background
 
     // Run the scripts, from the start. Off: back to the first frame, without them.
-    void set_running(bool on, const std::string& state = {});  // state: see set_game_state
+    void set_running(bool on);
+    void set_game(std::shared_ptr<Game> game) { game_ = std::move(game); }  // before set_running
     bool running() const { return player_ != nullptr; }
     lu::assets::GfxPlayer* player() { return player_.get(); }
     // The game's whole interface (hud.gfx): which of its windows are there. States as in hud.xml
     QStringList game_states() const;  // empty: not that movie
     void set_game_state(const QString& state);
+    std::string game_state() const { return game_ ? game_->state : std::string(); }
     // What its windows listen for, by name, with what they read. Tell it with _global.sendUIMessage
     std::vector<lu::assets::GfxPlayer::Callable> messages();
     void step();                // one frame, with or without scripts
@@ -194,7 +210,7 @@ private:
     Instance root_;
     const Document* document_ = nullptr;
     std::unique_ptr<lu::assets::GfxPlayer> player_;
-    std::unique_ptr<SampleGame> game_;
+    std::shared_ptr<Game> game_;
     size_t said_ = 0;  // lines of its log that were reported
     size_t frame_ = 0;
     std::set<LayerPath> hidden_;

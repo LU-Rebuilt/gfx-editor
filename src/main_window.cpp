@@ -1,4 +1,5 @@
 #include "main_window.h"
+#include "sample_game.h"
 
 #include <QCloseEvent>
 #include <QColorDialog>
@@ -181,6 +182,7 @@ static LayerPath path_of(const QTreeWidgetItem* item) {
 
 void MainWindow::build_view() {
     view_ = new MovieView;
+    view_->set_game(std::make_shared<SampleGame>());
     sprites_ = new QComboBox;
     sprites_->setMinimumWidth(260);
     sprites_->setToolTip("The movie, or one of its named sprites");
@@ -252,7 +254,7 @@ void MainWindow::build_view() {
         if (on) {
             state_->clear();
             state_->addItems(view_->game_states());
-            state_->setCurrentText("gameplay");
+            state_->setCurrentText(q(view_->game_state()));
             state_->setVisible(state_->count() > 0);
             if (state_->count() > 0) for (int i = 0; i < 3; ++i) view_->step();
             list_functions();
