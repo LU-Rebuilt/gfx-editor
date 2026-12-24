@@ -80,7 +80,7 @@ private:
     QPlainTextEdit* log_;
     QLineEdit* tell_;
     QWidget* console_;
-    QComboBox* can_call_;
+    QComboBox *can_call_, *state_;
     QLabel *frame_, *view_note_;
     QTreeWidget* layers_;
     QString layers_shown_;  // the list as text, to see whether it changed

@@ -1,0 +1,71 @@
+{
+  "about": "What the game would answer. services: callService; character: callGameObjectService. Items take their names from locale.xml. $item: the item asked for by templateID",
+  "services": {
+    "GetGameState": {"state": "gameplay", "context": {}},
+    "GetMapData": {"mapID": 1200, "instanceID": 0, "cloneID": 0, "mapFile": "", "objects": []},
+    "GetMinimapVisibility": {"visibleObjects": []},
+    "GetCharacterID": {"id": "1152921504606846994"},
+    "GetProfile": {"Name": "Builder", "GuildName": "", "Level": 12, "LegoScore": 5400},
+    "GetMaxCurrency": {"walletSize": 100000},
+    "GetNextLevelInfo": {"level": 12, "uscoreForCurrLevel": 5000, "uscoreForNextLevel": 6200},
+    "GetLocale": {"locale": "en_US"},
+    "GetOSPlatform": {"os": "Windows"},
+    "IsOnTeam": {"isOnTeam": false},
+    "IsFeatureEnabled": {"isEnabled": true},
+    "GetCFGValue": {"found": false, "value": 0},
+    "GetConfigValues": {"VERSION": "1.10.64", "SURVEYURL": ""},
+    "GetBrickAttributeList": {"attributes": []},
+    "GetInteractionTypes": {},
+    "GetInteractionGameStateTypes": {},
+    "GetMissionStatus": {"missions": []},
+    "GetMissionsForTaskHeader": {"missions": []},
+    "GetItemDetails": "$item",
+    "GetActionBarSkills": [
+      {"SlotID": 0, "skillID": 1, "name": "", "bIsActive": false, "cooldownGroupID": 1, "cooldownRemaining": 0, "cooldown": 0, "imaginationCost": 0}
+    ],
+    "GetInventoryItems": "$items"
+  },
+  "character": {
+    "GetName": {"name": "Builder"},
+    "GetGMLevel": {"bIsGM": false, "ucGMLevel": 0},
+    "GetIsUsingFreeTrial": {"bFreeTrial": false},
+    "GetAccountFreeTrialMode": {"bFreeTrialActive": false},
+    "GetHealth": {"health": 5}, "GetMaxHealth": {"health": 6},
+    "GetArmor": {"armor": 3}, "GetMaxArmor": {"armor": 8},
+    "GetImagination": {"imagination": 6}, "GetMaxImagination": {"imagination": 8},
+    "GetCurrency": {"currency": 12345},
+    "GetLevel": {"level": 12},
+    "GetCharIsInGuild": {"bInGuild": false},
+    "GetFlag": {"bFlag": true},
+    "GetTooltipFlag": {"bFlag": true},
+    "GetInventorySize": {"size": 24},
+    "GetInventoryCount": {"count": 13},
+    "GetInventoryGroups": {"groups": []},
+    "GetInventoryGroupCount": {"userGroups": 0, "maxUserGroups": 5},
+    "GetInventoryFilter": {"filterType": "NONE", "filterData": ""},
+    "GetSkillCooldownRemaining": {"outCooldown": 0}, "GetInitialSkillCooldown": {"outCooldown": 0},
+    "GetInteractionObject": {"objectID": "0"},
+    "GetInvItemCount": {"itemCount": 1},
+    "GetStunned": {"bCanEquip": true, "bCanUseItem": true},
+    "CheckUseRequirements": {"bCanUse": true},
+    "IsCharacter": {"isChar": true}
+  },
+  "inventory": {
+    "size": 24,
+    "items": [
+      {"templateID": 1879, "imageName": "inventory/hands/m30173-194.dds", "equipLocation": "special_r"},
+      {"templateID": 6792, "imageName": "bricks/dds/m2546.dds", "equipLocation": "clavicle"},
+      {"templateID": 2634, "imageName": "inventory/hands/m30162_199.dds", "equipLocation": "special_l"},
+      {"templateID": 6796, "imageName": "bricks/dds/m3068.dds", "equipLocation": "special_l"},
+      {"templateID": 7403, "imageName": "inventory/faction kits/knight_shield_2.dds", "equipLocation": "special_l", "isEquipped": true},
+      {"templateID": 6229, "imageName": "inventory/torsos/torso_53_21.dds", "equipLocation": "chest"},
+      {"templateID": 6262, "imageName": "inventory/torsos/m73200_pet_shirt_01.dds", "equipLocation": "chest", "isEquipped": true},
+      {"templateID": 7490, "imageName": "inventory/legs/ag_speedy_pants.dds", "equipLocation": "legs"},
+      {"templateID": 6555, "imageName": "inventory/hands/ag_spear.dds", "equipLocation": "special_r"},
+      {"templateID": 3120, "imageName": "inventory/hands/firestaff.dds", "equipLocation": "special_r"},
+      {"templateID": 2847, "imageName": "inventory/hands/flintlock_gun.dds", "equipLocation": "special_r"},
+      {"templateID": 7404, "imageName": "inventory/faction kits/knight_shield_3.dds", "equipLocation": "special_l"},
+      {"templateID": 8285, "imageName": "inventory/consumables/fish_stick.dds", "equipLocation": "", "count": 14, "stackSize": 14}
+    ]
+  }
+}

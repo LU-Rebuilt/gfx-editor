@@ -7,6 +7,7 @@
 // Shadows and glows are drawn; blurs of things themselves, which 1.10.64 does not have, are not.
 
 #include "document.h"
+#include "sample_game.h"
 #include "scaleform/gfx/gfx_player.h"
 #include "scaleform/gfx/gfx_scene.h"
 
@@ -144,9 +145,14 @@ public:
     QImage render(QSize size);  // what is shown now, on the movie's background
 
     // Run the scripts, from the start. Off: back to the first frame, without them.
-    void set_running(bool on);
+    void set_running(bool on, const std::string& state = {});  // state: see set_game_state
     bool running() const { return player_ != nullptr; }
     lu::assets::GfxPlayer* player() { return player_.get(); }
+    // The game's whole interface (hud.gfx): which of its windows are there. States as in hud.xml
+    QStringList game_states() const;  // empty: not that movie
+    void set_game_state(const QString& state);
+    // What its windows listen for, by name, with what they read. Tell it with _global.sendUIMessage
+    std::vector<lu::assets::GfxPlayer::Callable> messages();
     void step();                // one frame, with or without scripts
     void refresh();             // after something was told to the player
 
@@ -176,17 +182,19 @@ protected:
 
 private:
     void restart();
+    void after_frame();
     Instance seen(const lu::assets::GfxNode& node);
     std::pair<double, double> text_size(const lu::assets::GfxNode& node);
-    lu::assets::GfxValue answer(const std::string& name, const std::vector<lu::assets::GfxValue>& arguments);
     void draw(QPainter& p, QSizeF room);
     QTransform stage_transform(QSizeF room) const;
+    QRectF stage_box() const;
     std::unique_ptr<Library> library_;
     Movie* movie_ = nullptr;
     std::optional<uint16_t> sprite_;
     Instance root_;
     const Document* document_ = nullptr;
     std::unique_ptr<lu::assets::GfxPlayer> player_;
+    std::unique_ptr<SampleGame> game_;
     size_t said_ = 0;  // lines of its log that were reported
     size_t frame_ = 0;
     std::set<LayerPath> hidden_;

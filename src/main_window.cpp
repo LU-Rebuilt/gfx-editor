@@ -205,7 +205,7 @@ void MainWindow::build_view() {
         show_frames();
     });
     scripts_on_ = new QCheckBox("Run scripts");
-    scripts_on_->setToolTip("Runs the movie from the start as the game does. The mouse works in it. What it asks the game stays unanswered, except for texts.");
+    scripts_on_->setToolTip("Runs the movie from the start as the game does. The mouse works in it. What it asks the game gets sample answers: a player with a few items.");
     log_ = new QPlainTextEdit;
     log_->setReadOnly(true);
     log_->setMaximumBlockCount(2000);
@@ -230,6 +230,14 @@ void MainWindow::build_view() {
         }
     });
     auto* line = new QHBoxLayout;
+    state_ = new QComboBox;
+    state_->setToolTip("The game's state decides which windows are there: in play, at a shop, building and so on");
+    connect(state_, &QComboBox::activated, this, [this] {
+        view_->set_game_state(state_->currentText());
+        for (int i = 0; i < 3; ++i) view_->step();  // until the windows are loaded
+        list_functions();
+    });
+    line->addWidget(state_);
     line->addWidget(can_call_);
     line->addWidget(tell_, 1);
     console_layout->addLayout(line);
@@ -241,7 +249,14 @@ void MainWindow::build_view() {
         if (on && sprites_->currentIndex() > 0) sprites_->setCurrentIndex(0);
         console_->setVisible(on);
         play_->setChecked(on);
-        if (on) list_functions();
+        if (on) {
+            state_->clear();
+            state_->addItems(view_->game_states());
+            state_->setCurrentText("gameplay");
+            state_->setVisible(state_->count() > 0);
+            if (state_->count() > 0) for (int i = 0; i < 3; ++i) view_->step();
+            list_functions();
+        }
         layers_shown_.clear();
         show_frames();
         show_note();
@@ -400,7 +415,7 @@ void MainWindow::show_frames() {
 
 void MainWindow::show_note() {
     const QStringList& missing = view_->missing();
-    view_note_->setText((view_->running() ? QString("Scripts are running. What the movie waits for from the game does not come: tell it above.") : QString("Scripts are not run, so a screen that its script fills looks empty here.")) +
+    view_note_->setText((view_->running() ? QString("Scripts are running, with sample answers for what they ask the game. What the game would tell the movie by itself, tell it above.") : QString("Scripts are not run, so a screen that its script fills looks empty here.")) +
                         (missing.isEmpty() ? QString() : " Not found: " + missing.mid(0, 6).join(", ") + (missing.size() > 6 ? ", …" : "")));
 }
 
@@ -418,6 +433,13 @@ void MainWindow::list_functions() {
         QStringList names;
         for (const auto& p : f.parameters) names << q(p);
         can_call_->addItem(q(f.name) + "(" + names.join(", ") + ")", q(f.name) + "(" + values.join(", ") + ")");
+    }
+    for (const auto& m : view_->messages()) {
+        QStringList members;
+        for (const auto& x : m.members) members << q(x) + (x == "visible" ? ": true" : ": \"\"");
+        // Windows that open and close do it by "visible", also where the script hides that
+        if (members.isEmpty() && m.name.starts_with("Toggle")) members << "visible: true";
+        can_call_->addItem("Message " + q(m.name), "_global.sendUIMessage(\"" + q(m.name) + "\", {" + members.join(", ") + "})");
     }
 }
 

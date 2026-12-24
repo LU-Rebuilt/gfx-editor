@@ -409,7 +409,8 @@ static int play(int argc, char** argv) {
         MovieView view;
         view.show_document(d, d.languages().empty() ? "" : d.languages().front(), false);
         view.set_running(true);
-        // GFX_TELL: lines to tell it first, one after the other
+        for (int f = 0; f < 10; ++f) view.step();
+        // GFX_TELL: lines to tell it, one after the other
         for (const QByteArray& line : qgetenv("GFX_TELL").split('\n'))
             if (view.player() && !line.isEmpty())
                 try { view.player()->run_line(line.toStdString()); } catch (const std::exception& e) { std::printf("  %s: %s\n", line.constData(), e.what()); }

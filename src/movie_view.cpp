@@ -12,6 +12,7 @@
 #include <QTextDocument>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 namespace gfx_editor {
 
@@ -213,7 +214,8 @@ std::optional<QImage> Movie::picture(uint16_t id) {
 std::optional<QImage> Movie::file_picture(const std::string& file) {
     if (const auto known = file_pictures_.find(file); known != file_pictures_.end()) return known->second;
     std::string name = file;
-    if (name.starts_with("img://")) name = name.substr(6);
+    for (const char* scheme : {"img://", "file://"}) if (name.starts_with(scheme)) name = name.substr(std::strlen(scheme));
+    while (name.starts_with("../")) name = name.substr(3);
     std::optional<QImage> out;
     // From the movie's folder or one above it, up to res
     for (QDir dir = QFileInfo(path_).absoluteDir(); !out && !name.empty();) {
@@ -938,6 +940,7 @@ MovieView::MovieView(QWidget* parent) : QWidget(parent), library_(std::make_uniq
 void MovieView::step() {
     if (player_) {
         player_->advance();
+        after_frame();
         return refresh();
     }
     root_.advance();
@@ -958,8 +961,9 @@ void MovieView::refresh() {
     update();
 }
 
-void MovieView::set_running(bool on) {
+void MovieView::set_running(bool on, const std::string& state) {
     player_.reset();
+    game_.reset();
     said_ = 0;
     marked_.reset();
     if (!on || !movie_ || !document_) {
@@ -970,32 +974,86 @@ void MovieView::set_running(bool on) {
     sprite_.reset();
     GfxHost host;
     host.load = [this](const std::string& name, const std::string& from) -> std::optional<GfxHost::File> {
-        for (const QString& path : Library::named(QString::fromStdString(from), QString::fromStdString(name))) {
-            const QString found = Library::find_movie(path);
-            if (found.isEmpty()) continue;
+        const QString url = QString::fromStdString(name);
+        QString found;
+        if (url.endsWith(".swf", Qt::CaseInsensitive) || url.endsWith(".gfx", Qt::CaseInsensitive)) {
+            for (const QString& path : Library::named(QString::fromStdString(from), url)) if (found.isEmpty()) found = Library::find_movie(path);
+        } else {
+            found = Document::find_beside(QString::fromStdString(from), name);  // XML and others
+        }
+        if (!found.isEmpty()) {
             const QByteArray data = bytes_in(found);
             return GfxHost::File{found.toStdString(), {data.begin(), data.end()}};
         }
         return std::nullopt;
     };
-    host.call = [this](const std::string& name, const std::vector<GfxValue>& arguments) { return answer(name, arguments); };
+    game_ = std::make_unique<SampleGame>();
+    if (!state.empty()) game_->state = state;
+    host.call = [this](const std::string& name, const std::vector<GfxValue>& arguments) {
+        return player_ ? game_->answer(*player_, name, arguments, [this](const std::string& id) { return document_->phrase(id, library_->language); }) : GfxValue();
+    };
+    host.picture_size = [this](const std::string& name, const std::string& from) -> std::optional<std::pair<double, double>> {
+        Movie* m = library_->load(QString::fromStdString(from));
+        const auto image = m ? m->file_picture(name) : std::nullopt;
+        if (!image) return std::nullopt;
+        return std::pair<double, double>(image->width(), image->height());
+    };
     host.measure = [this](const GfxNode& node) { return text_size(node); };
     player_ = std::make_unique<GfxPlayer>(std::move(host));
     if (!player_->open(movie_->path_.toStdString(), document_->movie())) {
         player_.reset();
         return restart();
     }
+    if (player_->fits_itself()) player_->resize(1280, 960);
     timer_.setInterval(player_->frames_per_second() > 0 ? std::max(10, static_cast<int>(1000 / player_->frames_per_second())) : 33);
     refresh();
 }
 
-// What the game would say. Without it only its texts are known.
-GfxValue MovieView::answer(const std::string& name, const std::vector<GfxValue>& arguments) {
-    if (name != "callService" || arguments.size() < 2 || !player_ || !document_) return {};
-    const std::string& service = arguments[0].text;
-    if (service != "GetLocalizedString" && service != "GetLocalizedStringWithParams") return {};
-    const std::string id = player_->member(arguments[1], "string").text;
-    return player_->object({{"string", document_->phrase(id, library_->language).value_or(id)}});
+// The game does this in every frame: windows come and go with its state.
+void MovieView::after_frame() {
+    if (!player_->get("processGameStateChanges").is_undefined()) player_->call("processGameStateChanges", {false});
+}
+
+QStringList MovieView::game_states() const {
+    QStringList out;
+    if (!movie_ || QFileInfo(movie_->path_).completeBaseName().compare("hud", Qt::CaseInsensitive) != 0) return out;
+    const QString xml = QString::fromUtf8(bytes_in(Document::find_beside(movie_->path_, "hud.xml")));
+    static const QRegularExpression state("<gameState>\\s*(\\w+)");
+    for (auto it = state.globalMatch(xml); it.hasNext();)
+        if (const QString s = it.next().captured(1); s != "ALL" && !out.contains(s)) out << s;
+    out.sort(Qt::CaseInsensitive);
+    return out;
+}
+
+void MovieView::set_game_state(const QString& state) {
+    if (!player_ || !game_) return;
+    game_->state = state.toStdString();
+    // From the start: some windows only look at the state when they load
+    const auto game = std::move(game_);
+    const std::string name = game->state;
+    set_running(true, name);
+}
+
+std::vector<GfxPlayer::Callable> MovieView::messages() {
+    std::vector<GfxPlayer::Callable> out;
+    if (!player_) return out;
+    GfxValue all;
+    for (const char* path : {"communicationMgr.messageListeners", "app.communicationManager.messageListeners", "_global.app.communicationManager.messageListeners"})
+        if (all.is_undefined()) all = player_->get(path);
+    for (const std::string& name : player_->members(all)) {
+        GfxPlayer::Callable c{name, {"args"}, {}};
+        const GfxValue windows = player_->member(all, name);
+        for (const std::string& window : player_->members(windows)) {
+            const GfxValue list = player_->member(windows, window);
+            for (const std::string& i : player_->members(list))
+                if (const auto f = player_->describe(player_->member(list, i)))
+                    for (const std::string& m : f->members)
+                        if (std::find(c.members.begin(), c.members.end(), m) == c.members.end()) c.members.push_back(m);
+        }
+        out.push_back(std::move(c));
+    }
+    std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.name < b.name; });
+    return out;
 }
 
 // A text field as it is now
@@ -1138,8 +1196,11 @@ void MovieView::set_playing(bool on) {
     }
 }
 
+// A movie that fits itself to the game's window gets one of 1280 by 960.
+QRectF MovieView::stage_box() const { return rect_of(player_ ? player_->stage() : movie_->scene.stage); }
+
 QTransform MovieView::stage_transform(QSizeF room) const {
-    const QRectF stage = rect_of(movie_->scene.stage);
+    const QRectF stage = stage_box();
     const double scale = stage.isEmpty() ? 1 : std::min(room.width() / stage.width(), room.height() / stage.height());
     QTransform m;
     m.translate(room.width() / 2, room.height() / 2);
@@ -1150,7 +1211,7 @@ QTransform MovieView::stage_transform(QSizeF room) const {
 
 void MovieView::draw(QPainter& p, QSizeF room) {
     if (!movie_) return;
-    const QRectF stage = rect_of(movie_->scene.stage);
+    const QRectF stage = stage_box();
     if (stage.isEmpty()) return;
     const QTransform m = stage_transform(room);
     p.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
