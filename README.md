@@ -1,6 +1,6 @@
 # gfx-editor
 
-> **Work in progress**
+> **Beta**: edited movies have not been tried in the game yet
 
 An editor for LEGO Universe's user interface movies (`.gfx`, Scaleform's kind of Flash). It shows
 them and changes the texts, pictures and names in them.
