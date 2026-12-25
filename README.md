@@ -5,6 +5,8 @@
 An editor for LEGO Universe's user interface movies (`.gfx`, Scaleform's kind of Flash). It shows
 them and changes the texts, pictures and names in them.
 
+![The game's whole interface running in the editor, with the backpack open](docs/images/gfx-editor.png)
+
 ## What it does
 
 - **Movie** — The frames as the game draws them before any script runs, with its fonts, texts, shadows,
